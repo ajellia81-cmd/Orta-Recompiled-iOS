@@ -615,7 +615,14 @@ static OrtaItem *value_item(NSString *t, NSString *(^value)(void), void (^step)(
 
 static OrtaTouchOverlay *s_overlay;
 static OrtaSideMenu *s_menu;
-static SDL_JoystickID s_touch_pad_id;            /* the virtual pad's id: its events are not "a gamepad was used" */
+/* the virtual pad's events are not "a gamepad was used". Its id changes each time it is attached again (after a real
+ * pad was used, 2026-12-02: the stale id took the touch pad's own input for a real pad and hid the controls at once),
+ * so it is asked for, not kept. */
+static int is_touch_pad(SDL_JoystickID id)
+{
+    const char *n = SDL_GetGamepadNameForID(id);
+    return n && !strcmp(n, "Orta touch controls");
+}
 
 static NSString *pct(float f) { return [NSString stringWithFormat:@"%d %%", (int)lroundf(f * 100)]; }
 
@@ -824,7 +831,7 @@ static bool SDLCALL pad_watch(void *u, SDL_Event *e)
     (void)u;
     if (!s_overlay)
         return true;
-    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e->gbutton.which != s_touch_pad_id) {
+    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && !is_touch_pad(e->gbutton.which)) {
         if (s_menu.open) {
             switch (e->gbutton.button) {
             case SDL_GAMEPAD_BUTTON_DPAD_UP:    [s_menu padMove:-1]; break;
@@ -839,7 +846,7 @@ static bool SDLCALL pad_watch(void *u, SDL_Event *e)
         } else {
             [s_overlay gamepadUsed];
         }
-    } else if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e->gaxis.which != s_touch_pad_id
+    } else if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && !is_touch_pad(e->gaxis.which)
                && abs(e->gaxis.value) > 16000) {
         if (s_menu.open) {
             Uint64 now = SDL_GetTicks();
@@ -863,14 +870,6 @@ void touchpad_overlay_attach(SDL_Window *win)
     if (!host || s_overlay)
         return;
     touchpad_init();
-    {   /* the virtual pad's id, so its own events are not taken for a real gamepad */
-        int n = 0, i;
-        SDL_JoystickID *ids = SDL_GetGamepads(&n);
-        for (i = 0; ids && i < n; i++)
-            if (!strcmp(SDL_GetGamepadNameForID(ids[i]) ? SDL_GetGamepadNameForID(ids[i]) : "", "Orta touch controls"))
-                s_touch_pad_id = ids[i];
-        SDL_free(ids);
-    }
     s_overlay = [[OrtaTouchOverlay alloc] initWithFrame:host.bounds];
     [host addSubview:s_overlay];
     s_menu = [[OrtaSideMenu alloc] initWithFrame:host.bounds];
@@ -893,7 +892,7 @@ void touchpad_overlay_attach(SDL_Window *win)
         int n = 0, i;
         SDL_JoystickID *ids = SDL_GetGamepads(&n);
         for (i = 0; ids && i < n; i++)
-            if (ids[i] != s_touch_pad_id)
+            if (!is_touch_pad(ids[i]))
                 [s_overlay gamepadUsed];
         SDL_free(ids);
     }
