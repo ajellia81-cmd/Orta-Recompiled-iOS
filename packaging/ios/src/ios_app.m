@@ -301,6 +301,30 @@ static void ios_mem_line(const char *what)
     fflush(stderr);
 }
 
+/* The threads that use the CPU now (over 3 %), by name: who keeps the process busy in the background. */
+static void ios_thread_line(void)
+{
+    thread_act_array_t th;
+    mach_msg_type_number_t n = 0, i;
+    char line[1024];
+    size_t at = 0;
+    if (task_threads(mach_task_self(), &th, &n) != KERN_SUCCESS)
+        return;
+    line[0] = 0;
+    for (i = 0; i < n; i++) {
+        thread_extended_info_data_t xi;
+        mach_msg_type_number_t c = THREAD_EXTENDED_INFO_COUNT;
+        if (thread_info(th[i], THREAD_EXTENDED_INFO, (thread_info_t)&xi, &c) == KERN_SUCCESS && xi.pth_cpu_usage > 30 &&
+            at < sizeof line - 80)
+            at += (size_t)snprintf(line + at, sizeof line - at, " [%s %d%%]", xi.pth_name[0] ? xi.pth_name : "?",
+                                   xi.pth_cpu_usage / 10);
+        mach_port_deallocate(mach_task_self(), th[i]);
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)th, n * sizeof(thread_act_t));
+    fprintf(stderr, "[IOS] busy threads (%u in all):%s\n", n, at ? line : " none");
+    fflush(stderr);
+}
+
 static void *ios_bg_watch(void *u)
 {
     double last_cpu = ios_cpu_s();
@@ -316,6 +340,7 @@ static void *ios_bg_watch(void *u)
                      c - last_cpu);
             last_cpu = c;
             ios_mem_line(w);
+            ios_thread_line();
         }
     }
     return NULL;

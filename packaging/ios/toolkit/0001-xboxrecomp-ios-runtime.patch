@@ -545,7 +545,7 @@ index 5843969..b6bbf39 100644
       * there - option-p's decision after held pictures on the Odin's display source (0.1-0.5 s, 3 of 6 runs); the
       * display only when chosen ("display+..." in the settings file) until a worst-second check passes there */
 diff --git a/src/nv2a_vk/nv2a_vk.c b/src/nv2a_vk/nv2a_vk.c
-index 5d4d572..f836d2b 100644
+index 5d4d572..11f7350 100644
 --- a/src/nv2a_vk/nv2a_vk.c
 +++ b/src/nv2a_vk/nv2a_vk.c
 @@ -71,13 +71,110 @@
@@ -830,7 +830,7 @@ index 5d4d572..f836d2b 100644
      s_hz_draws++;
  
      /* Textures first: uploads end the rendering pass. */
-@@ -8094,6 +8243,37 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8094,6 +8243,39 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
      key.samples = s->ms;                     /* MSAA: the presented surface's sample count */
      if (s_baked_vi)
          vertex_formats(b, key.vfmt);
@@ -839,7 +839,7 @@ index 5d4d572..f836d2b 100644
 +         * fog, textures - with the frame, so the hit's new states and what would hide them can be read. */
 +        static uint32_t seen[8192];
 +        static unsigned lines;
-+        uint32_t st[14], h = 2166136261u, i, slot;
++        uint32_t st[20], h = 2166136261u, i, slot;
 +        st[0] = (uint32_t)key.prog; st[1] = key.blend | key.bsrc << 1; st[2] = key.bdst; st[3] = key.beq | key.cmask << 20;
 +        st[4] = r[0x300 / 4]; st[5] = r[0x33C / 4]; st[6] = r[0x340 / 4];          /* alpha test: on, func, ref */
 +        st[7] = r[0x30C / 4] | r[0x354 / 4] << 4 | r[0x35C / 4] << 16;              /* depth test, func, write */
@@ -849,7 +849,9 @@ index 5d4d572..f836d2b 100644
 +        st[11] = r[0x1B0C / 4] >> 30 | (r[0x1B4C / 4] >> 30) << 2;                   /* texture 0/1 enable */
 +        st[12] = key.topo;
 +        st[13] = d != NULL;
-+        for (i = 0; i < 14; i++)
++        st[14] = r[0x360 / 4]; st[15] = r[0x368 / 4]; st[16] = r[0x36C / 4];            /* stencil write mask, ref, mask */
++        st[17] = r[0x370 / 4]; st[18] = r[0x374 / 4]; st[19] = r[0x378 / 4];            /* stencil fail / zfail / zpass */
++        for (i = 0; i < 20; i++)
 +            h = (h ^ st[i]) * 16777619u;
 +        if (!h) h = 1;
 +        for (slot = h & 8191u, i = 0; i < 8192 && seen[slot] && seen[slot] != h; i++)
@@ -859,16 +861,16 @@ index 5d4d572..f836d2b 100644
 +            if (s_frame > 600 && lines < 1500) {
 +                lines++;
 +                fprintf(stderr, "[DRAWSTATE] frame %u verts %u prog %u blend %u %X %X %X cmask %X alpha %u f%X ref%X depth %X stencil %X "
-+                        "cull %X fog %X tex %X topo %u zbuf %u\n", s_frame, b->vertex_count, st[0], key.blend, key.bsrc,
-+                        key.bdst, key.beq, key.cmask, st[4], st[5], st[6], st[7], st[8], st[9], st[10], st[11], st[12],
-+                        st[13]);
++                        "cull %X fog %X tex %X topo %u zbuf %u swrite %X sref %X smask %X sops %X/%X/%X\n", s_frame, b->vertex_count, st[0],
++                        key.blend, key.bsrc, key.bdst, key.beq, key.cmask, st[4], st[5], st[6], st[7], st[8], st[9], st[10],
++                        st[11], st[12], st[13], st[14], st[15], st[16], st[17], st[18], st[19]);
 +            }
 +        }
 +    }
      if (async) {
          VkProg *got = NULL;
          pipe = p ? pipe_lookup(&key) : VK_NULL_HANDLE;
-@@ -8103,8 +8283,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8103,8 +8285,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              s_hz_async_ns += hz_now() - ta;
              p = got;
          }
@@ -880,7 +882,7 @@ index 5d4d572..f836d2b 100644
          if (p)
              p->used = s_frame;
          else {
-@@ -8115,8 +8297,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8115,8 +8299,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
      } else {
          pipe = pipe_get(&key);
      }
@@ -892,7 +894,7 @@ index 5d4d572..f836d2b 100644
      {
          /* RECOMP_VK_UBER_FORCE=1 (hybrid criterion (a), image equality): every draw the uber FS covers is drawn by it,
           * also when its specialised shader exists - the same frames with and without, compared per pixel. */
-@@ -8150,7 +8334,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8150,7 +8336,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              }
          if (s_f->ring_off + need > RING_BYTES) {
              void *tmp;
@@ -901,7 +903,7 @@ index 5d4d572..f836d2b 100644
              ring_alloc(RING_BYTES, 16, &tmp);       /* forces the flush */
              s_f->ring_off = 0;
          }
-@@ -11245,6 +11429,15 @@ static void vk_flip(void)
+@@ -11245,6 +11431,15 @@ static void vk_flip(void)
              while (next < n && s_frame >= at[next])
                  nv2a_vk_set_async_mode(mode[next++]);
          }
@@ -917,7 +919,7 @@ index 5d4d572..f836d2b 100644
          {
              static uint32_t said_progs, said_pipes;
              static uint64_t said_ns;
-@@ -11651,6 +11844,11 @@ static void vk_flip(void)
+@@ -11651,6 +11846,11 @@ static void vk_flip(void)
                  if (!s_boot_on                    /* the boot video keeps its own aspect */
                      && (xbox_present_wide() || (xbox_video_widescreen() && stretch_43())) && lw < lh * 1.5f)
                      lw = lh * (float)xbox_video_aspect();
