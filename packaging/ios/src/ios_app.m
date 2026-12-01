@@ -262,7 +262,8 @@ int orta_ios_pick_disc(char *out, size_t n)
  * and the CPU time it used. The previous run is kept as orta.previous.log: its last lines are the state at the end.
  * Logs that stop with the "background" line: the process was suspended and killed while suspended (memory). */
 static volatile int s_bg_in;
-extern void xr_app_pause(int on);           /* toolkit kernel_bridge.c: the guest holds still (kernel calls + suspended threads) */
+extern void xr_app_pause(int on);
+extern void xr_app_pause_report(void);    /* toolkit: the guest threads, their ports and where they are */           /* toolkit kernel_bridge.c: the guest holds still (kernel calls + suspended threads) */
 static double s_bg_t0;
 
 static double ios_now(void)
@@ -316,12 +317,13 @@ static void ios_thread_line(void)
         mach_msg_type_number_t c = THREAD_EXTENDED_INFO_COUNT;
         if (thread_info(th[i], THREAD_EXTENDED_INFO, (thread_info_t)&xi, &c) == KERN_SUCCESS && xi.pth_cpu_usage > 30 &&
             at < sizeof line - 80)
-            at += (size_t)snprintf(line + at, sizeof line - at, " [%s %d%%]", xi.pth_name[0] ? xi.pth_name : "?",
-                                   xi.pth_cpu_usage / 10);
+            at += (size_t)snprintf(line + at, sizeof line - at, " [port %u %s %d%%]", (unsigned)th[i],
+                                   xi.pth_name[0] ? xi.pth_name : "?", xi.pth_cpu_usage / 10);
         mach_port_deallocate(mach_task_self(), th[i]);
     }
     vm_deallocate(mach_task_self(), (vm_address_t)th, n * sizeof(thread_act_t));
     fprintf(stderr, "[IOS] busy threads (%u in all):%s\n", n, at ? line : " none");
+    xr_app_pause_report();
     fflush(stderr);
 }
 
