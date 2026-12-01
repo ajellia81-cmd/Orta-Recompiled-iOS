@@ -326,7 +326,7 @@ index 2c865a3..ed53029 100644
          }
      }
 diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
-index 79a8a58..6699e1d 100644
+index 79a8a58..7b56485 100644
 --- a/src/kernel/kernel_bridge.c
 +++ b/src/kernel/kernel_bridge.c
 @@ -25,6 +25,15 @@
@@ -399,7 +399,7 @@ index 79a8a58..6699e1d 100644
                  break;
              }
      }
-@@ -10797,6 +10825,48 @@ static void kt_leave(void)
+@@ -10797,6 +10825,50 @@ static void kt_leave(void)
          s_kt[t_kt].ord = -1;
  }
  
@@ -426,9 +426,11 @@ index 79a8a58..6699e1d 100644
 +        xr_app_paused = 1;
 +        usleep(300000);
 +        for (i = 0; i < KT_SLOTS; i++)
-+            if (s_kt[i].tid && s_kt[i].port && s_kt[i].port != me && s_kt[i].ord == -1 && !s_kt[i].held &&
-+                thread_suspend(s_kt[i].port) == KERN_SUCCESS) {
-+                if (s_kt[i].ord != -1) {        /* went into a kernel call meanwhile: let it be */
++            if (s_kt[i].tid && s_kt[i].port && s_kt[i].port != me && (s_kt[i].ord == -1 || s_kt[i].ord == 99) &&
++                !s_kt[i].held && thread_suspend(s_kt[i].port) == KERN_SUCCESS) {
++                /* in guest code, or in KeDelayExecutionThread (ordinal 99: a sleep / yield, no lock held - the game's
++                 * main thread sat there at 99 % CPU, log 2026-12-01); went into another kernel call: let it be */
++                if (s_kt[i].ord != -1 && s_kt[i].ord != 99) {
 +                    thread_resume(s_kt[i].port);
 +                    continue;
 +                }
@@ -448,7 +450,7 @@ index 79a8a58..6699e1d 100644
  static void kt_report(void)
  {
      DWORD now = GetTickCount();
-@@ -10907,9 +10977,22 @@ static DWORD WINAPI kernel_summary_thread(LPVOID unused)
+@@ -10907,9 +10979,22 @@ static DWORD WINAPI kernel_summary_thread(LPVOID unused)
      return 0;
  }
  

@@ -390,6 +390,7 @@ void orta_ios_start(void)
 {
     /* MoltenVK: compile shaders / pipelines on every core (fewer and shorter hitches when a scene first appears) */
     setenv("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1", 0);
+    setenv("MVK_CONFIG_FAST_MATH_ENABLED", "0", 0);   /* test 2026-12-01: the dragon vanishing at a first hit - its colour pass (another vertex program than its depth pass) may fail the LEQUAL depth test when fast math places the vertices a hair apart */
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");        /* dimmed; a first swipe does not leave the game */
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");            /* touches stay touches (the overlay has them) */
