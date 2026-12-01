@@ -201,6 +201,7 @@ int main(int argc, char **argv)
     printf("=== Panzer Dragoon Orta - static recompilation ===\n");
     settings_init(opt.save_dir);                   /* saves\settings.ini: RECOMP OPTIONS values (settings.h) */
 #if defined(ORTA_IOS)
+    setenv("RECOMP_DEBUG", "1", 0);                 /* diagnostic 2026-12-01: renderer debug lines (dropped surfaces / textures) */
     orta_ios_start();                              /* SDL video + pads on the main thread, the touch controls */
     {
         /* LANGUAGE SYSTEM = the iPhone's language: the toolkit reads it from LANG (xbox_settings.c), which an iOS

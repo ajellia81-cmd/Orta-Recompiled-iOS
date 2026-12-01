@@ -517,7 +517,7 @@ index 5843969..b6bbf39 100644
       * there - option-p's decision after held pictures on the Odin's display source (0.1-0.5 s, 3 of 6 runs); the
       * display only when chosen ("display+..." in the settings file) until a worst-second check passes there */
 diff --git a/src/nv2a_vk/nv2a_vk.c b/src/nv2a_vk/nv2a_vk.c
-index 5d4d572..2adc895 100644
+index 5d4d572..1e29a9b 100644
 --- a/src/nv2a_vk/nv2a_vk.c
 +++ b/src/nv2a_vk/nv2a_vk.c
 @@ -71,13 +71,110 @@
@@ -631,7 +631,16 @@ index 5d4d572..2adc895 100644
  #include <math.h>
  #include <stddef.h>
  #include <stdio.h>
-@@ -977,6 +1074,14 @@ static void scale_failed(void)
+@@ -126,6 +223,8 @@ static uint64_t s_hz_pipe_ns, s_hz_surf_ns;
+  * list / async compile): programs (glslang + modules) and draw pipelines (vkCreateGraphicsPipelines), count,
+  * sum and longest single one. "[vk] first compiles" line (ses_compile_line), at most every 5 s while it changes. */
+ static uint32_t s_ses_progs, s_ses_pipes;
++/* iOS diagnostic (2026-12-01): draws dropped per frame, by reason (the dragon vanishing at its first hit) */
++static uint32_t s_dsk_async, s_dsk_target, s_dsk_prog, s_dsk_pipe, s_dsk_ring, s_dsk_prim;
+ static uint64_t s_ses_prog_ns, s_ses_prog_max_ns, s_ses_pipe_ns, s_ses_pipe_max_ns;
+ static uint64_t hz_now(void)
+ {
+@@ -977,6 +1076,14 @@ static void scale_failed(void)
              s_scale_x, s_scale, 1.0 + 0.25 * i);
  }
  
@@ -646,7 +655,7 @@ index 5d4d572..2adc895 100644
  void nv2a_vk_set_render_scale(double factor, int wide)
  {
      s_opt_wide = wide ? 1 : 0;
-@@ -3108,6 +3213,10 @@ static void *compile_thread(void *arg)
+@@ -3108,6 +3215,10 @@ static void *compile_thread(void *arg)
      glslang_shader_t *sh;
      glslang_program_t *pr;
  
@@ -657,7 +666,7 @@ index 5d4d572..2adc895 100644
      memset(&in, 0, sizeof in);
      in.language = GLSLANG_SOURCE_GLSL;
      in.stage = j->stage;
-@@ -4037,6 +4146,10 @@ static VkPipeline ub_pre_build(VkShaderModule vsm)
+@@ -4037,6 +4148,10 @@ static VkPipeline ub_pre_build(VkShaderModule vsm)
  static int SDLCALL ub_worker(void *arg)
  {
      (void)arg;
@@ -668,7 +677,7 @@ index 5d4d572..2adc895 100644
      SDL_LockMutex(s_ub_mx);
      for (;;) {
          int i, job = -1;
-@@ -4648,6 +4761,10 @@ static uint64_t   s_async_wait_sum_ns;
+@@ -4648,6 +4763,10 @@ static uint64_t   s_async_wait_sum_ns;
  static int SDLCALL async_worker(void *arg)
  {
      (void)arg;
@@ -679,7 +688,7 @@ index 5d4d572..2adc895 100644
      SDL_LockMutex(s_aj_mx);
      for (;;) {
          AsyncJob *j = NULL;
-@@ -4693,7 +4810,7 @@ static int SDLCALL async_worker(void *arg)
+@@ -4693,7 +4812,7 @@ static int SDLCALL async_worker(void *arg)
   * long frames equal, the uber FS ~2.2x a specialised one only while a shader is built), WAIT on Android (the
   * graphics-pipeline-library path on Turnip not measured yet; HYBRID stays selectable there). Without
   * VK_EXT_graphics_pipeline_library HYBRID draws as WAIT. */
@@ -688,7 +697,7 @@ index 5d4d572..2adc895 100644
  #define ASYNC_DEFAULT 2
  #else
  #define ASYNC_DEFAULT 3
-@@ -5630,15 +5747,19 @@ static int sc_extent_changed(void)
+@@ -5630,15 +5749,19 @@ static int sc_extent_changed(void)
      sc_choose(&caps, &e, &pre);
      return e.width != 0xFFFFFFFFu && (e.width != s_sc_extent.width || e.height != s_sc_extent.height);
  }
@@ -709,7 +718,7 @@ index 5d4d572..2adc895 100644
      }
      return true;
  }
-@@ -5684,6 +5805,19 @@ static int surface_recreate(void)
+@@ -5684,6 +5807,19 @@ static int surface_recreate(void)
  static int sc_ready(void)
  {
      static unsigned retry;
@@ -729,7 +738,7 @@ index 5d4d572..2adc895 100644
      if (SDL_GetAtomicInt(&s_sc_background))
          return 0;
      if (!SDL_GetAtomicInt(&s_sc_lost) && s_swapchain)
-@@ -6041,7 +6175,7 @@ static int ready(void)
+@@ -6041,7 +6177,7 @@ static int ready(void)
      VkPhysicalDeviceExtendedDynamicStateFeaturesEXT feds =
          { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT };
      VkPhysicalDeviceFeatures have;
@@ -738,7 +747,7 @@ index 5d4d572..2adc895 100644
      uint32_t ndext = 0;
      const char *layers[1];
      uint32_t nlayers = 0;
-@@ -6310,7 +6444,7 @@ static int ready(void)
+@@ -6310,7 +6446,7 @@ static int ready(void)
          snprintf(w, sizeof w, "The window's Vulkan surface could not be created (SDL: %s).", SDL_GetError());
          vk_fatal(w);
      }
@@ -747,7 +756,7 @@ index 5d4d572..2adc895 100644
      if (!s_headless)
          SDL_AddEventWatch(sc_event_watch, NULL);    /* background / foreground: the surface's life */
  #endif
-@@ -6345,6 +6479,13 @@ static int ready(void)
+@@ -6345,6 +6481,13 @@ static int ready(void)
                      s_have_budget = 1;
                      break;
                  }
@@ -761,7 +770,88 @@ index 5d4d572..2adc895 100644
      }
      {
          /* Optional: VK_EXT_graphics_pipeline_library with fast linking - SHADER COMPILE: HYBRID links the prebuilt
-@@ -11651,6 +11792,11 @@ static void vk_flip(void)
+@@ -8033,13 +8176,17 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+         pend_flush();                            /* the pending batch: never squashed */
+         s_sq_on = sq;                            /* this draw's upload only */
+     }
+-    if (!prim_indices(b, &idx, &n, &topo, &cls) || !n)
++    if (!prim_indices(b, &idx, &n, &topo, &cls) || !n) {
++        s_dsk_prim++;
+         return;
++    }
+     VT("draw: prim %u idx %u verts %u attrs %04X direct %04X xform %u surf %08X zeta %08X\n", b->prim, n,
+        b->vertex_count, b->attr_present, b->attr_direct, b->xform, b->surface.color_va, b->zeta_va);
+     s = target(&b->surface, b->zeta_va, &d);
+-    if (!s)
++    if (!s) {
++        s_dsk_target++;
+         return;
++    }
+     s_drew_any = 1;
+     psh_key(r, &pk);
+     if (async_on()) {
+@@ -8060,8 +8207,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+             if (dt > s_ses_prog_max_ns) s_ses_prog_max_ns = dt;
+         }
+     }
+-    if (!p && !async)
++    if (!p && !async) {
++        s_dsk_prog++;
+         return;
++    }
+     s_hz_draws++;
+ 
+     /* Textures first: uploads end the rendering pass. */
+@@ -8103,8 +8252,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+             s_hz_async_ns += hz_now() - ta;
+             p = got;
+         }
+-        if (!pipe)
++        if (!pipe) {
++            s_dsk_async++;
+             return;                          /* still building: this draw is skipped (RECOMP_VK_ASYNC) */
++        }
+         if (p)
+             p->used = s_frame;
+         else {
+@@ -8115,8 +8266,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+     } else {
+         pipe = pipe_get(&key);
+     }
+-    if (!pipe)
++    if (!pipe) {
++        s_dsk_pipe++;
+         return;
++    }
+     {
+         /* RECOMP_VK_UBER_FORCE=1 (hybrid criterion (a), image equality): every draw the uber FS covers is drawn by it,
+          * also when its specialised shader exists - the same frames with and without, compared per pixel. */
+@@ -8150,7 +8303,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+             }
+         if (s_f->ring_off + need > RING_BYTES) {
+             void *tmp;
+-            if (need > RING_BYTES) return;
++            if (need > RING_BYTES) { s_dsk_ring++; return; }
+             ring_alloc(RING_BYTES, 16, &tmp);       /* forces the flush */
+             s_f->ring_off = 0;
+         }
+@@ -11245,6 +11398,15 @@ static void vk_flip(void)
+             while (next < n && s_frame >= at[next])
+                 nv2a_vk_set_async_mode(mode[next++]);
+         }
++        {
++            static unsigned dsk_lines;
++            if ((s_dsk_async | s_dsk_target | s_dsk_prog | s_dsk_pipe | s_dsk_ring) && dsk_lines < 2000) {
++                dsk_lines++;
++                fprintf(stderr, "[DRAWSKIP] frame %u: async %u, no target %u, no program %u, no pipeline %u, ring %u, no prims %u\n",
++                        s_frame, s_dsk_async, s_dsk_target, s_dsk_prog, s_dsk_pipe, s_dsk_ring, s_dsk_prim);
++            }
++            s_dsk_async = s_dsk_target = s_dsk_prog = s_dsk_pipe = s_dsk_ring = s_dsk_prim = 0;
++        }
+         {
+             static uint32_t said_progs, said_pipes;
+             static uint64_t said_ns;
+@@ -11651,6 +11813,11 @@ static void vk_flip(void)
                  if (!s_boot_on                    /* the boot video keeps its own aspect */
                      && (xbox_present_wide() || (xbox_video_widescreen() && stretch_43())) && lw < lh * 1.5f)
                      lw = lh * (float)xbox_video_aspect();
