@@ -326,10 +326,26 @@ index 2c865a3..ed53029 100644
          }
      }
 diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
-index 79a8a58..7076e7b 100644
+index 79a8a58..d99ead1 100644
 --- a/src/kernel/kernel_bridge.c
 +++ b/src/kernel/kernel_bridge.c
-@@ -2503,6 +2503,7 @@ static void bridge_HalReadSMCTrayState(X86Ctx *ctx)
+@@ -25,6 +25,15 @@
+  *   different parameter layouts (pointer vs value), so each needs its own bridge.
+  */
+ 
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++#include <pthread.h>
++#include <unistd.h>
++#include <mach/mach.h>
++extern volatile int xr_app_paused;
++#endif
+ #include "kernel.h"
+ #include "guest_vmem.h"
+ #include "xbox_memory_layout.h"
+@@ -2503,6 +2512,7 @@ static void bridge_HalReadSMCTrayState(X86Ctx *ctx)
   * that ISR (burnout3-sw 0bf84b5, kernel_bridge.c). */
  static uint32_t g_vblank_dpc;
  static RECOMP_TLS int t_in_vblank_isr;
@@ -337,7 +353,7 @@ index 79a8a58..7076e7b 100644
  extern void xbox_Nv2aVblankHold(void);
  extern void xbox_Nv2aVblankRelease(void);
  extern void xbox_Nv2aVblankDrop(void);
-@@ -2693,6 +2694,16 @@ static int dpc_queue_insert(uint32_t dpc, uint32_t arg1, uint32_t arg2)
+@@ -2693,6 +2703,16 @@ static int dpc_queue_insert(uint32_t dpc, uint32_t arg1, uint32_t arg2)
      BRIDGE_MEM8(dpc + 2) = 1;
      g_dpc_tail = next;
      LeaveCriticalSection(&g_dpc_lock);
@@ -354,7 +370,7 @@ index 79a8a58..7076e7b 100644
      return 1;
  }
  
-@@ -3452,6 +3463,7 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
+@@ -3452,6 +3472,7 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
          return 0;
      }
      g_esp = XBOX_WORKER_STACK_TOP(slot);
@@ -362,16 +378,72 @@ index 79a8a58..7076e7b 100644
      {
          /* Its own TIB, for the same reason bridge_thread_main gives one to
           * every worker: a DPC routine with an SEH prologue reads fs:[0],
-@@ -10907,9 +10919,27 @@ static DWORD WINAPI kernel_summary_thread(LPVOID unused)
+@@ -10760,6 +10781,10 @@ static struct {
+     volatile LONG last;                 /* the last ordinal */
+     volatile uint32_t caller, a0, a1, a2;
+     volatile DWORD since;               /* GetTickCount at the call's start */
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++    mach_port_t port;                   /* the thread, for xr_app_pause */
++    volatile int held;                  /* suspended by xr_app_pause */
++#endif
+ } s_kt[KT_SLOTS];
+ static RECOMP_TLS int t_kt = -2;        /* -2 = not yet, -1 = no slot left */
+ 
+@@ -10772,6 +10797,9 @@ static void kt_enter(X86Ctx *ctx, ULONG ordinal)
+         for (i = 0; i < KT_SLOTS; i++)
+             if (InterlockedCompareExchange(&s_kt[i].tid, me, 0) == 0) {
+                 t_kt = i;
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++                s_kt[i].port = pthread_mach_thread_np(pthread_self());
++#endif
+                 break;
+             }
+     }
+@@ -10797,6 +10825,39 @@ static void kt_leave(void)
+         s_kt[t_kt].ord = -1;
+ }
+ 
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++/* iOS (2026-12-01): the app in the background holds the guest still. Step 1, xr_app_paused: a thread stops at its
++ * next kernel call. That was not enough (log 2026-12-01: still 10.5 s of CPU per 10 s - the ISR/DPC thread and two
++ * game threads ran on in guest code, spinning on what the held ones would have done). Step 2, after 300 ms: every
++ * thread that has called the kernel and is now in guest code or at the step 1 stop (not inside a kernel call,
++ * where it may hold a host lock) is suspended until the app is in front again. Not the calling thread. */
++void xr_app_pause(int on)
++{
++    int i;
++    mach_port_t me = pthread_mach_thread_np(pthread_self());
++    if (on) {
++        xr_app_paused = 1;
++        usleep(300000);
++        for (i = 0; i < KT_SLOTS; i++)
++            if (s_kt[i].tid && s_kt[i].port && s_kt[i].port != me && s_kt[i].ord == -1 && !s_kt[i].held &&
++                thread_suspend(s_kt[i].port) == KERN_SUCCESS) {
++                if (s_kt[i].ord != -1) {        /* went into a kernel call meanwhile: let it be */
++                    thread_resume(s_kt[i].port);
++                    continue;
++                }
++                s_kt[i].held = 1;
++            }
++    } else {
++        for (i = 0; i < KT_SLOTS; i++)
++            if (s_kt[i].held) {
++                s_kt[i].held = 0;
++                thread_resume(s_kt[i].port);
++            }
++        xr_app_paused = 0;
++    }
++}
++#endif
++
+ static void kt_report(void)
+ {
+     DWORD now = GetTickCount();
+@@ -10907,9 +10968,22 @@ static DWORD WINAPI kernel_summary_thread(LPVOID unused)
      return 0;
  }
  
-+#if defined(__APPLE__)
-+#include <TargetConditionals.h>
-+#endif
 +#if defined(__APPLE__) && TARGET_OS_IPHONE
-+#include <pthread.h>
-+#include <unistd.h>
 +/* iOS (2026-12-01): set by the app while it is in the background. The process can go on running there
 + * (LiveContainer keeps the host app alive) and the guest kept a core and more busy (11.5 s of CPU per 10 s, log
 + * 2026-12-01) until iOS ended it for the background CPU limit a few minutes later. Every guest thread holds still
