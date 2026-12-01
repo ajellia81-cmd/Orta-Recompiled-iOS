@@ -326,7 +326,7 @@ index 2c865a3..ed53029 100644
          }
      }
 diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
-index 79a8a58..c74bcee 100644
+index 79a8a58..7076e7b 100644
 --- a/src/kernel/kernel_bridge.c
 +++ b/src/kernel/kernel_bridge.c
 @@ -2503,6 +2503,7 @@ static void bridge_HalReadSMCTrayState(X86Ctx *ctx)
@@ -362,6 +362,34 @@ index 79a8a58..c74bcee 100644
      {
          /* Its own TIB, for the same reason bridge_thread_main gives one to
           * every worker: a DPC routine with an SEH prologue reads fs:[0],
+@@ -10907,9 +10919,27 @@ static DWORD WINAPI kernel_summary_thread(LPVOID unused)
+     return 0;
+ }
+ 
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++#include <pthread.h>
++#include <unistd.h>
++/* iOS (2026-12-01): set by the app while it is in the background. The process can go on running there
++ * (LiveContainer keeps the host app alive) and the guest kept a core and more busy (11.5 s of CPU per 10 s, log
++ * 2026-12-01) until iOS ended it for the background CPU limit a few minutes later. Every guest thread holds still
++ * at its next kernel call until the app is in front again (not the main thread: it delivers that news). */
++volatile int xr_app_paused;
++#endif
++
+ static void kernel_thunk_dispatch_body(X86Ctx *ctx)
+ {
+     int slot = g_kernel_dispatch_slot;
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++    if (xr_app_paused && !pthread_main_np())
++        while (xr_app_paused)
++            usleep(50000);
++#endif
+     bridge_func_t bridge;
+     ULONG ordinal;
+ 
 diff --git a/src/kernel/kernel_xbox.c b/src/kernel/kernel_xbox.c
 index f2dabc9..cdd0ea9 100644
 --- a/src/kernel/kernel_xbox.c

@@ -262,6 +262,7 @@ int orta_ios_pick_disc(char *out, size_t n)
  * and the CPU time it used. The previous run is kept as orta.previous.log: its last lines are the state at the end.
  * Logs that stop with the "background" line: the process was suspended and killed while suspended (memory). */
 static volatile int s_bg_in;
+extern volatile int xr_app_paused;          /* toolkit kernel_bridge.c: guest threads hold still at their next kernel call */
 static double s_bg_t0;
 
 static double ios_now(void)
@@ -329,7 +330,8 @@ static void ios_life_log(void)
         pthread_t t;
         (void)n;
         s_bg_t0 = ios_now();
-        ios_mem_line("to the background");
+        xr_app_paused = 1;
+        ios_mem_line("to the background (the game holds still)");
         if (!s_bg_in) {
             s_bg_in = 1;
             if (pthread_create(&t, NULL, ios_bg_watch, NULL) == 0)
@@ -341,6 +343,7 @@ static void ios_life_log(void)
         char w[64];
         (void)n;
         s_bg_in = 0;
+        xr_app_paused = 0;
         snprintf(w, sizeof w, "back in front after %.0f s", ios_now() - s_bg_t0);
         ios_mem_line(w);
     }];
