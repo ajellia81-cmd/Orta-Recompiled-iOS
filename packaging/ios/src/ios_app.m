@@ -8,6 +8,9 @@
 #include <pthread/qos.h>
 #include <time.h>
 #include <stdio.h>
+#include <mach/mach.h>
+#include <os/proc.h>
+#include <sys/resource.h>
 
 #include "ios_app.h"
 #include "touchpad_ios.h"
@@ -252,6 +255,107 @@ int orta_ios_pick_disc(char *out, size_t n)
     return 1;
 }
 
+/* ── the life in the background, in orta.log (2026-12-01: the app is gone after a few minutes in the background,
+ * even in the main menu). iOS ends a process without a word (jetsam: memory; or the background CPU limit), so the
+ * log says what it can before: when the app went back / came back, its memory footprint and what iOS still allows
+ * it (os_proc_available_memory), memory warnings, and every 10 s while it runs in the background the footprint
+ * and the CPU time it used. The previous run is kept as orta.previous.log: its last lines are the state at the end.
+ * Logs that stop with the "background" line: the process was suspended and killed while suspended (memory). */
+static volatile int s_bg_in;
+static double s_bg_t0;
+
+static double ios_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static double ios_footprint_mb(void)
+{
+    task_vm_info_data_t vi;
+    mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &n) != KERN_SUCCESS)
+        return -1.0;
+    return vi.phys_footprint / 1048576.0;
+}
+
+static double ios_cpu_s(void)
+{
+    struct rusage ru;
+    getrusage(RUSAGE_SELF, &ru);
+    return ru.ru_utime.tv_sec + ru.ru_utime.tv_usec / 1e6 + ru.ru_stime.tv_sec + ru.ru_stime.tv_usec / 1e6;
+}
+
+static void ios_mem_line(const char *what)
+{
+    time_t t = time(NULL);
+    struct tm tm;
+    char hm[16];
+    localtime_r(&t, &tm);
+    strftime(hm, sizeof hm, "%H:%M:%S", &tm);
+    fprintf(stderr, "[IOS] %s %s: footprint %.0f MB, iOS allows %.0f MB more, CPU %.1f s so far, thermal %ld\n", hm,
+            what, ios_footprint_mb(), os_proc_available_memory() / 1048576.0, ios_cpu_s(),
+            (long)NSProcessInfo.processInfo.thermalState);
+    fflush(stderr);
+}
+
+static void *ios_bg_watch(void *u)
+{
+    double last_cpu = ios_cpu_s();
+    (void)u;
+    while (s_bg_in) {
+        int i;
+        for (i = 0; i < 100 && s_bg_in; i++)
+            usleep(100000);
+        if (s_bg_in) {
+            char w[96];
+            double c = ios_cpu_s();
+            snprintf(w, sizeof w, "still in the background %.0f s (CPU %.1f s in the last 10 s)", ios_now() - s_bg_t0,
+                     c - last_cpu);
+            last_cpu = c;
+            ios_mem_line(w);
+        }
+    }
+    return NULL;
+}
+
+static void ios_life_log(void)
+{
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    ios_mem_line("start");
+    [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil
+                usingBlock:^(NSNotification *n) {
+        pthread_t t;
+        (void)n;
+        s_bg_t0 = ios_now();
+        ios_mem_line("to the background");
+        if (!s_bg_in) {
+            s_bg_in = 1;
+            if (pthread_create(&t, NULL, ios_bg_watch, NULL) == 0)
+                pthread_detach(t);
+        }
+    }];
+    [nc addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:nil
+                usingBlock:^(NSNotification *n) {
+        char w[64];
+        (void)n;
+        s_bg_in = 0;
+        snprintf(w, sizeof w, "back in front after %.0f s", ios_now() - s_bg_t0);
+        ios_mem_line(w);
+    }];
+    [nc addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:nil
+                usingBlock:^(NSNotification *n) {
+        (void)n;
+        ios_mem_line(s_bg_in ? "MEMORY WARNING (in the background)" : "MEMORY WARNING");
+    }];
+    [nc addObserverForName:UIApplicationWillTerminateNotification object:nil queue:nil
+                usingBlock:^(NSNotification *n) {
+        (void)n;
+        ios_mem_line("iOS ends the app (will terminate)");
+    }];
+}
+
 void orta_ios_start(void)
 {
     /* MoltenVK: compile shaders / pipelines on every core (fewer and shorter hitches when a scene first appears) */
@@ -286,6 +390,7 @@ void orta_ios_start(void)
     /* the screen stays on (Android: FLAG_KEEP_SCREEN_ON - the first start's install takes minutes, and a game
      * played with a pad touches nothing) */
     UIApplication.sharedApplication.idleTimerDisabled = YES;
+    ios_life_log();
     touchpad_init();
     xbox_InputSetPadPriority(touchpad_pad_priority);   /* a real pad stays player 1's first choice */
     overlay_when_window();
