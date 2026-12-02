@@ -202,6 +202,7 @@ int main(int argc, char **argv)
     settings_init(opt.save_dir);                   /* saves\settings.ini: RECOMP OPTIONS values (settings.h) */
 #if defined(ORTA_IOS)
     setenv("RECOMP_DEBUG", "1", 0);                 /* diagnostic 2026-12-01: renderer debug lines (dropped surfaces / textures) */
+    setenv("RECOMP_VK_SURF_LOG", "1", 0);           /* diagnostic 2026-12-02: render targets made / used */
     orta_ios_start();                              /* SDL video + pads on the main thread, the touch controls */
     {
         /* LANGUAGE SYSTEM = the iPhone's language: the toolkit reads it from LANG (xbox_settings.c), which an iOS

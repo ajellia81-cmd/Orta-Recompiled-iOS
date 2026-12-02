@@ -628,7 +628,7 @@ index 5843969..b6bbf39 100644
       * there - option-p's decision after held pictures on the Odin's display source (0.1-0.5 s, 3 of 6 runs); the
       * display only when chosen ("display+..." in the settings file) until a worst-second check passes there */
 diff --git a/src/nv2a_vk/nv2a_vk.c b/src/nv2a_vk/nv2a_vk.c
-index 5d4d572..0179e04 100644
+index 5d4d572..a2dcfe0 100644
 --- a/src/nv2a_vk/nv2a_vk.c
 +++ b/src/nv2a_vk/nv2a_vk.c
 @@ -71,13 +71,110 @@
@@ -954,7 +954,7 @@ index 5d4d572..0179e04 100644
      s_hz_draws++;
  
      /* Textures first: uploads end the rendering pass. */
-@@ -8094,6 +8261,50 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8094,6 +8261,53 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
      key.samples = s->ms;                     /* MSAA: the presented surface's sample count */
      if (s_baked_vi)
          vertex_formats(b, key.vfmt);
@@ -988,8 +988,11 @@ index 5d4d572..0179e04 100644
 +                fprintf(stderr, "[DRAWLOG] stencil mark at frame %u: the draws of the next 40 frames\n", s_frame);
 +            }
 +            if (s_frame < until)
-+                fprintf(stderr, "[DRAWLOG] f%u prog %u verts %u cmask %X depth %X stencil %X blend %u alpha %u tex %X\n",
-+                        s_frame, st[0], b->vertex_count, key.cmask, st[7], st[8], key.blend, st[4], st[11]);
++                fprintf(stderr, "[DRAWLOG] f%u prog %u verts %u cmask %X depth %X stencil %X blend %u alpha %u tex %X "
++                        "-> %08X %ux%u (%ux%u) zeta %08X clip %08X %08X win %08X/%08X type %X\n",
++                        s_frame, st[0], b->vertex_count, key.cmask, st[7], st[8], key.blend, st[4], st[11],
++                        s->va, s->w, s->h, s->pw, s->ph, b->zeta_va, r[0x200 / 4], r[0x204 / 4], r[0x2C0 / 4],
++                        r[0x2E0 / 4], r[0x2B4 / 4]);
 +        }
 +        if (i < 8192 && !seen[slot]) {
 +            seen[slot] = h;
@@ -1005,7 +1008,7 @@ index 5d4d572..0179e04 100644
      if (async) {
          VkProg *got = NULL;
          pipe = p ? pipe_lookup(&key) : VK_NULL_HANDLE;
-@@ -8103,8 +8314,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8103,8 +8317,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              s_hz_async_ns += hz_now() - ta;
              p = got;
          }
@@ -1017,7 +1020,7 @@ index 5d4d572..0179e04 100644
          if (p)
              p->used = s_frame;
          else {
-@@ -8115,8 +8328,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8115,8 +8331,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
      } else {
          pipe = pipe_get(&key);
      }
@@ -1029,7 +1032,7 @@ index 5d4d572..0179e04 100644
      {
          /* RECOMP_VK_UBER_FORCE=1 (hybrid criterion (a), image equality): every draw the uber FS covers is drawn by it,
           * also when its specialised shader exists - the same frames with and without, compared per pixel. */
-@@ -8150,7 +8365,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8150,7 +8368,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              }
          if (s_f->ring_off + need > RING_BYTES) {
              void *tmp;
@@ -1038,7 +1041,7 @@ index 5d4d572..0179e04 100644
              ring_alloc(RING_BYTES, 16, &tmp);       /* forces the flush */
              s_f->ring_off = 0;
          }
-@@ -11245,6 +11460,15 @@ static void vk_flip(void)
+@@ -11245,6 +11463,15 @@ static void vk_flip(void)
              while (next < n && s_frame >= at[next])
                  nv2a_vk_set_async_mode(mode[next++]);
          }
@@ -1054,7 +1057,7 @@ index 5d4d572..0179e04 100644
          {
              static uint32_t said_progs, said_pipes;
              static uint64_t said_ns;
-@@ -11651,6 +11875,11 @@ static void vk_flip(void)
+@@ -11651,6 +11878,11 @@ static void vk_flip(void)
                  if (!s_boot_on                    /* the boot video keeps its own aspect */
                      && (xbox_present_wide() || (xbox_video_widescreen() && stretch_43())) && lw < lh * 1.5f)
                      lw = lh * (float)xbox_video_aspect();
