@@ -831,6 +831,24 @@ static bool SDLCALL pad_watch(void *u, SDL_Event *e)
     (void)u;
     if (!s_overlay)
         return true;
+    /* Automatic follows the connection (maintainer 2026-12-02): a real pad connected hides the controls at once, the
+     * last one disconnected brings them back - no button press / touch needed first */
+    if (e->type == SDL_EVENT_GAMEPAD_ADDED && !is_touch_pad(e->gdevice.which)) {
+        if (!s_menu.open)
+            [s_overlay gamepadUsed];
+        return true;
+    }
+    if (e->type == SDL_EVENT_GAMEPAD_REMOVED && !is_touch_pad(e->gdevice.which)) {
+        int n = 0, i, left = 0;
+        SDL_JoystickID *ids = SDL_GetGamepads(&n);
+        for (i = 0; ids && i < n; i++)
+            if (ids[i] != e->gdevice.which && !is_touch_pad(ids[i]))
+                left++;
+        SDL_free(ids);
+        if (!left)
+            [s_overlay touchedWhileHidden];
+        return true;
+    }
     if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && !is_touch_pad(e->gbutton.which)) {
         if (s_menu.open) {
             switch (e->gbutton.button) {
