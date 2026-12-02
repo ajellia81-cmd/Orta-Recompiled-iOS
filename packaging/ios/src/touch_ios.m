@@ -817,8 +817,8 @@ static OrtaGestures *s_gestures;
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
 {
     (void)touches; (void)event;
-    if (s_overlay && s_overlay.hidden && !s_menu.open)
-        [s_overlay touchedWhileHidden];
+    /* maintainer 2026-12-02: the connection alone decides (pad_watch) - a touch no longer brings the controls
+     * back while a pad is connected */
     self.state = UIGestureRecognizerStateFailed;
 }
 @end
