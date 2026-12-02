@@ -628,7 +628,7 @@ index 5843969..b6bbf39 100644
       * there - option-p's decision after held pictures on the Odin's display source (0.1-0.5 s, 3 of 6 runs); the
       * display only when chosen ("display+..." in the settings file) until a worst-second check passes there */
 diff --git a/src/nv2a_vk/nv2a_vk.c b/src/nv2a_vk/nv2a_vk.c
-index 5d4d572..04fcbe9 100644
+index 5d4d572..0179e04 100644
 --- a/src/nv2a_vk/nv2a_vk.c
 +++ b/src/nv2a_vk/nv2a_vk.c
 @@ -71,13 +71,110 @@
@@ -881,29 +881,48 @@ index 5d4d572..04fcbe9 100644
      }
      {
          /* Optional: VK_EXT_graphics_pipeline_library with fast linking - SHADER COMPILE: HYBRID links the prebuilt
-@@ -6773,6 +6916,21 @@ static void apply_dynamic(const uint32_t *r, int has_depth, VkPrimitiveTopology
-     d.bcolor = r[0x34C / 4];
-     if (has_depth)
-         depth_bias(r, topo, &d.bias_c, &d.bias_s);
-+    /* D32F host depth (iOS / MoltenVK, many Android GPUs; the guest's is 24-bit): a pass that redraws what an
-+     * earlier pass laid down - a depth-only pass first, the colour pass with LEQUAL after, often through
-+     * another vertex program - matched on 24-bit hardware and on D24S8, where depths a hair apart round to the same
-+     * value; in float they need not, and the colour pass failed whole (iOS 2026-12-02: the dragon vanished at its
-+     * first hit in each area; fine on the PC port with D24S8). Such a draw is pulled forward by a few units of the
-+     * 24-bit grid, the tolerance D24 had. RECOMP_VK_D32_EQ_BIAS=0 turns it off. */
-+    if (d.dtest && s_depth_fmt == VK_FORMAT_D32_SFLOAT_S8_UINT && d.dop == 0x203) {           /* LEQUAL (EQUAL would lose its exact match) */
-+        static float units = -1.0f;
-+        if (units < 0.0f) {
-+            const char *e = getenv("RECOMP_VK_D32_EQ_BIAS");    /* units of the 24-bit grid, 0 = off */
-+            units = e ? (float)atof(e) : 256.0f;
-+            fprintf(stderr, "  [VK] D32 depth: LEQUAL draws pulled forward %.0f units of the 24-bit grid\n", units);
+@@ -7144,12 +7287,30 @@ static VkFormat vertex_format(uint32_t type, uint32_t size)
+ /* s_baked_vi: the vertex formats upload_vertices will bind, for the pipeline
+  * key -- the device format of a direct attribute, float4 for the converted
+  * and the absent ones. */
++/* Metal (MoltenVK, s_baked_vi) fetches a vertex attribute only from a 4-byte aligned place with a stride that is a
++ * multiple of 4; the NV2A takes 2-byte steps. Such an attribute goes the converted way (float4, stride 16) instead
++ * of direct. iOS 2026-12-02: the dragon vanished at every hit (fine on the PC port) - test of this. */
++static int metal_misaligned(const Nv2aRawBatch *b, uint32_t a)
++{
++    if (!s_baked_vi || !((b->direct[a].stride | (uint32_t)(uintptr_t)b->direct[a].ptr) & 3u))
++        return 0;
++    {
++        static unsigned told;
++        if (told < 8) {
++            told++;
++            fprintf(stderr, "  [VK] attribute %u at %p stride %u type %u size %u: not 4-byte aligned, converted (frame %u)\n",
++                    a, (const void *)b->direct[a].ptr, b->direct[a].stride, b->direct[a].type, b->direct[a].size, s_frame);
 +        }
-+        d.bias_c -= units;
 +    }
-     if (s_dyn_valid && !memcmp(&d, &s_dyn, sizeof d))
-         return;
-     if (!s_dyn_valid || d.bias_c != s_dyn.bias_c || d.bias_s != s_dyn.bias_s)
-@@ -8033,13 +8191,17 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
++    return 1;
++}
++
+ static void vertex_formats(const Nv2aRawBatch *b, uint8_t out[NV2A_RAW_ATTRS])
+ {
+     uint32_t a;
+     for (a = 0; a < NV2A_RAW_ATTRS; a++) {
+         VkFormat f = VK_FORMAT_UNDEFINED;
+-        if (b->attr_direct & (1u << a))
++        if ((b->attr_direct & (1u << a)) && !metal_misaligned(b, a))
+             f = vertex_format(b->direct[a].type, b->direct[a].size);
+         out[a] = (uint8_t)(f != VK_FORMAT_UNDEFINED ? f : VK_FORMAT_R32G32B32A32_SFLOAT);
+     }
+@@ -7339,7 +7500,7 @@ static int upload_vertices(const Nv2aRawBatch *b)
+         fmt[a] = VK_FORMAT_UNDEFINED;
+         if (!(b->attr_direct & (1u << a)))
+             continue;
+-        fmt[a] = vertex_format(b->direct[a].type, b->direct[a].size);
++        fmt[a] = metal_misaligned(b, a) ? VK_FORMAT_UNDEFINED : vertex_format(b->direct[a].type, b->direct[a].size);
+         if (fmt[a] != VK_FORMAT_UNDEFINED)
+             direct |= (uint16_t)(1u << a);
+         else
+@@ -8033,13 +8194,17 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
          pend_flush();                            /* the pending batch: never squashed */
          s_sq_on = sq;                            /* this draw's upload only */
      }
@@ -923,7 +942,7 @@ index 5d4d572..04fcbe9 100644
      s_drew_any = 1;
      psh_key(r, &pk);
      if (async_on()) {
-@@ -8060,8 +8222,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8060,8 +8225,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              if (dt > s_ses_prog_max_ns) s_ses_prog_max_ns = dt;
          }
      }
@@ -935,7 +954,7 @@ index 5d4d572..04fcbe9 100644
      s_hz_draws++;
  
      /* Textures first: uploads end the rendering pass. */
-@@ -8094,6 +8258,50 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8094,6 +8261,50 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
      key.samples = s->ms;                     /* MSAA: the presented surface's sample count */
      if (s_baked_vi)
          vertex_formats(b, key.vfmt);
@@ -986,7 +1005,7 @@ index 5d4d572..04fcbe9 100644
      if (async) {
          VkProg *got = NULL;
          pipe = p ? pipe_lookup(&key) : VK_NULL_HANDLE;
-@@ -8103,8 +8311,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8103,8 +8314,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              s_hz_async_ns += hz_now() - ta;
              p = got;
          }
@@ -998,7 +1017,7 @@ index 5d4d572..04fcbe9 100644
          if (p)
              p->used = s_frame;
          else {
-@@ -8115,8 +8325,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8115,8 +8328,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
      } else {
          pipe = pipe_get(&key);
      }
@@ -1010,7 +1029,7 @@ index 5d4d572..04fcbe9 100644
      {
          /* RECOMP_VK_UBER_FORCE=1 (hybrid criterion (a), image equality): every draw the uber FS covers is drawn by it,
           * also when its specialised shader exists - the same frames with and without, compared per pixel. */
-@@ -8150,7 +8362,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8150,7 +8365,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              }
          if (s_f->ring_off + need > RING_BYTES) {
              void *tmp;
@@ -1019,7 +1038,7 @@ index 5d4d572..04fcbe9 100644
              ring_alloc(RING_BYTES, 16, &tmp);       /* forces the flush */
              s_f->ring_off = 0;
          }
-@@ -11245,6 +11457,15 @@ static void vk_flip(void)
+@@ -11245,6 +11460,15 @@ static void vk_flip(void)
              while (next < n && s_frame >= at[next])
                  nv2a_vk_set_async_mode(mode[next++]);
          }
@@ -1035,7 +1054,7 @@ index 5d4d572..04fcbe9 100644
          {
              static uint32_t said_progs, said_pipes;
              static uint64_t said_ns;
-@@ -11651,6 +11872,11 @@ static void vk_flip(void)
+@@ -11651,6 +11875,11 @@ static void vk_flip(void)
                  if (!s_boot_on                    /* the boot video keeps its own aspect */
                      && (xbox_present_wide() || (xbox_video_widescreen() && stretch_43())) && lw < lh * 1.5f)
                      lw = lh * (float)xbox_video_aspect();
