@@ -621,7 +621,7 @@ static OrtaSideMenu *s_menu;
 static int is_touch_pad(SDL_JoystickID id)
 {
     const char *n = SDL_GetGamepadNameForID(id);
-    return n && !strcmp(n, "Orta touch controls");
+    return SDL_IsJoystickVirtual(id) || (n && !strcmp(n, "Orta touch controls"));   /* ours is SDL's only virtual pad */
 }
 
 static NSString *pct(float f) { return [NSString stringWithFormat:@"%d %%", (int)lroundf(f * 100)]; }
@@ -831,22 +831,34 @@ static bool SDLCALL pad_watch(void *u, SDL_Event *e)
     (void)u;
     if (!s_overlay)
         return true;
-    /* Automatic follows the connection (maintainer 2026-12-02): a real pad connected hides the controls at once, the
-     * last one disconnected brings them back - no button press / touch needed first */
-    if (e->type == SDL_EVENT_GAMEPAD_ADDED && !is_touch_pad(e->gdevice.which)) {
-        if (!s_menu.open)
-            [s_overlay gamepadUsed];
-        return true;
-    }
-    if (e->type == SDL_EVENT_GAMEPAD_REMOVED && !is_touch_pad(e->gdevice.which)) {
-        int n = 0, i, left = 0;
+    /* Automatic follows the connection alone (maintainer 2026-12-02): real pads connected - hidden, none - shown.
+     * Decided from the list of pads (not from a single event), again when the app is back in front, and logged.
+     * (12:44 same day: the controls once stayed away with no real pad in the log; pad buttons no longer hide them.) */
+    if (e->type == SDL_EVENT_GAMEPAD_ADDED || e->type == SDL_EVENT_GAMEPAD_REMOVED
+        || e->type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+        int n = 0, i, real = 0;
+        SDL_JoystickID gone = e->type == SDL_EVENT_GAMEPAD_REMOVED ? e->gdevice.which : 0;
         SDL_JoystickID *ids = SDL_GetGamepads(&n);
+        char names[256];
+        size_t at = 0;
+        names[0] = 0;
         for (i = 0; ids && i < n; i++)
-            if (ids[i] != e->gdevice.which && !is_touch_pad(ids[i]))
-                left++;
+            if (ids[i] != gone && !is_touch_pad(ids[i])) {
+                const char *nm = SDL_GetGamepadNameForID(ids[i]);
+                real++;
+                if (at < sizeof names - 40)
+                    at += (size_t)snprintf(names + at, sizeof names - at, "%s\"%s\"", at ? ", " : "", nm ? nm : "?");
+            }
         SDL_free(ids);
-        if (!left)
+        NSLog(@"[TOUCH] %s: %d real pad(s)%s%s -> controls %s",
+              e->type == SDL_EVENT_GAMEPAD_ADDED ? "pad connected" : e->type == SDL_EVENT_GAMEPAD_REMOVED
+              ? "pad disconnected" : "back in front", real, real ? " " : "", names, real ? "hidden" : "shown");
+        if (real) {
+            if (!s_menu.open)
+                [s_overlay gamepadUsed];
+        } else {
             [s_overlay touchedWhileHidden];
+        }
         return true;
     }
     if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && !is_touch_pad(e->gbutton.which)) {
@@ -861,8 +873,6 @@ static bool SDLCALL pad_watch(void *u, SDL_Event *e)
             case SDL_GAMEPAD_BUTTON_START:      [s_menu close]; break;
             default: break;
             }
-        } else {
-            [s_overlay gamepadUsed];
         }
     } else if (e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION && !is_touch_pad(e->gaxis.which)
                && abs(e->gaxis.value) > 16000) {
@@ -873,8 +883,6 @@ static bool SDLCALL pad_watch(void *u, SDL_Event *e)
                 if (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) [s_menu padMove:e->gaxis.value > 0 ? +1 : -1];
                 else [s_menu padStep:e->gaxis.value > 0 ? +1 : -1];
             }
-        } else {
-            [s_overlay gamepadUsed];
         }
     }
     return true;
