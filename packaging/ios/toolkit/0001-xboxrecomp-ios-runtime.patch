@@ -628,7 +628,7 @@ index 5843969..b6bbf39 100644
       * there - option-p's decision after held pictures on the Odin's display source (0.1-0.5 s, 3 of 6 runs); the
       * display only when chosen ("display+..." in the settings file) until a worst-second check passes there */
 diff --git a/src/nv2a_vk/nv2a_vk.c b/src/nv2a_vk/nv2a_vk.c
-index 5d4d572..c467781 100644
+index 5d4d572..04fcbe9 100644
 --- a/src/nv2a_vk/nv2a_vk.c
 +++ b/src/nv2a_vk/nv2a_vk.c
 @@ -71,13 +71,110 @@
@@ -892,13 +892,13 @@ index 5d4d572..c467781 100644
 +     * first hit in each area; fine on the PC port with D24S8). Such a draw is pulled forward by a few units of the
 +     * 24-bit grid, the tolerance D24 had. RECOMP_VK_D32_EQ_BIAS=0 turns it off. */
 +    if (d.dtest && s_depth_fmt == VK_FORMAT_D32_SFLOAT_S8_UINT && d.dop == 0x203) {           /* LEQUAL (EQUAL would lose its exact match) */
-+        static int on = -1;
-+        if (on < 0) {
-+            const char *e = getenv("RECOMP_VK_D32_EQ_BIAS");
-+            on = !(e && *e == '0');
++        static float units = -1.0f;
++        if (units < 0.0f) {
++            const char *e = getenv("RECOMP_VK_D32_EQ_BIAS");    /* units of the 24-bit grid, 0 = off */
++            units = e ? (float)atof(e) : 256.0f;
++            fprintf(stderr, "  [VK] D32 depth: LEQUAL draws pulled forward %.0f units of the 24-bit grid\n", units);
 +        }
-+        if (on)
-+            d.bias_c -= 4.0f;
++        d.bias_c -= units;
 +    }
      if (s_dyn_valid && !memcmp(&d, &s_dyn, sizeof d))
          return;
