@@ -201,6 +201,25 @@ int main(int argc, char **argv)
     printf("=== Panzer Dragoon Orta - static recompilation ===\n");
     settings_init(opt.save_dir);                   /* saves\settings.ini: RECOMP OPTIONS values (settings.h) */
 #if defined(ORTA_IOS)
+    {   /* game/env.txt (optional): KEY=VALUE lines set before anything reads them - renderer A/B tests on the
+         * device without a new build (2026-12-02). '#' starts a comment. */
+        char path[1024], line[512];
+        FILE *ef;
+        snprintf(path, sizeof path, "%s/env.txt", opt.game_dir);
+        if ((ef = fopen(path, "r")) != NULL) {
+            while (fgets(line, sizeof line, ef)) {
+                char *e = line + strcspn(line, "\r\n#"), *eq;
+                *e = 0;
+                while (e > line && (e[-1] == ' ' || e[-1] == '\t')) *--e = 0;
+                if ((eq = strchr(line, '=')) != NULL && eq > line) {
+                    *eq = 0;
+                    setenv(line, eq + 1, 1);
+                    printf("[ENV] %s=%s (env.txt)\n", line, eq + 1);
+                }
+            }
+            fclose(ef);
+        }
+    }
     setenv("RECOMP_DEBUG", "1", 0);                 /* diagnostic 2026-12-01: renderer debug lines (dropped surfaces / textures) */
     setenv("RECOMP_VK_SURF_LOG", "1", 0);           /* diagnostic 2026-12-02: render targets made / used */
     orta_ios_start();                              /* SDL video + pads on the main thread, the touch controls */
