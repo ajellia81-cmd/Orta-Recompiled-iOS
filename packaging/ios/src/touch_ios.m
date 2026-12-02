@@ -918,8 +918,11 @@ void touchpad_overlay_attach(SDL_Window *win)
         int n = 0, i;
         SDL_JoystickID *ids = SDL_GetGamepads(&n);
         for (i = 0; ids && i < n; i++)
-            if (!is_touch_pad(ids[i]))
+            if (!is_touch_pad(ids[i])) {
+                const char *nm = SDL_GetGamepadNameForID(ids[i]);
+                NSLog(@"[TOUCH] at start: real pad %u \"%s\" -> controls hidden", (unsigned)ids[i], nm ? nm : "?");
                 [s_overlay gamepadUsed];
+            }
         SDL_free(ids);
     }
     [s_overlay updateVisibility];
@@ -929,6 +932,30 @@ void touchpad_overlay_attach(SDL_Window *win)
     [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
         (void)t;
         UIView *sup = s_overlay.superview;
+        /* 2026-12-02: the controls once stayed away at a start with no pad in the log - every half second
+         * Automatic is checked against the pads actually connected, and any repair is logged */
+        if (s_overlay.mode == MODE_AUTO && !s_overlay.editing && !s_menu.open) {
+            int n = 0, i, real = 0;
+            SDL_JoystickID *ids = SDL_GetGamepads(&n);
+            for (i = 0; ids && i < n; i++)
+                if (!is_touch_pad(ids[i])) real++;
+            SDL_free(ids);
+            if (!real && (s_overlay.padActive || s_overlay.hidden)) {
+                NSLog(@"[TOUCH] no real pad but controls %s%s -> shown", s_overlay.hidden ? "hidden" : "",
+                      s_overlay.padActive ? " (pad flag set)" : "");
+                [s_overlay touchedWhileHidden];
+                [s_overlay updateVisibility];
+            } else if (real && !s_overlay.padActive && !s_overlay.hidden) {
+                NSLog(@"[TOUCH] %d real pad(s) but controls shown -> hidden", real);
+                [s_overlay gamepadUsed];
+            }
+        }
+        if (sup && !CGRectEqualToRect(s_overlay.frame, sup.bounds)) {
+            NSLog(@"[TOUCH] controls frame %.0fx%.0f, screen %.0fx%.0f -> resized", s_overlay.frame.size.width,
+                  s_overlay.frame.size.height, sup.bounds.size.width, sup.bounds.size.height);
+            s_overlay.frame = sup.bounds;
+            [s_overlay setNeedsDisplay];
+        }
         if (sup && sup.subviews.lastObject != s_menu) {
             [sup bringSubviewToFront:s_overlay];
             [sup bringSubviewToFront:s_menu];
