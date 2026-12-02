@@ -627,6 +627,24 @@ index 5843969..b6bbf39 100644
      /* Linux / Android have a display vblank since 2026-11-24 (DRM / the Choreographer), but auto stays the timer
       * there - option-p's decision after held pictures on the Odin's display source (0.1-0.5 s, 3 of 6 runs); the
       * display only when chosen ("display+..." in the settings file) until a worst-second check passes there */
+diff --git a/src/nv2a_gl/gl_psh.c b/src/nv2a_gl/gl_psh.c
+index 49129a0..382941d 100644
+--- a/src/nv2a_gl/gl_psh.c
++++ b/src/nv2a_gl/gl_psh.c
+@@ -259,8 +259,12 @@ static void tex_fetch(Out *o, int t, uint32_t mode, const Nv2aPshKey *k)
+              t, t, t, t, t, t, t, t, t);
+         if (mode == 2) {
+             const char *mx = (k->shadow >> (4 + t)) & 1u ? "65535.0" : "16777215.0";
++            /* The stored depth as the integer the hardware's 24 / 16-bit buffer holds: round(). With a D24S8 host
++             * buffer d * max is that integer already; with D32F (iOS / MoltenVK, many Android GPUs) it was the
++             * unrounded depth and an EQUAL / LEQUAL against the texcoord's r failed by a hair - Orta's dragon,
++             * shadow-tested against its own depth at a hit, vanished (whole or half) on iOS, fine on PC (2026-12-02). */
+             emit(o, "        float r%d = clamp(vT%d.z / q%d, 0.0, %s);\n"
+-                    "        T%d = vec4(d%d * %s %s r%d ? 1.0 : 0.0);\n",
++                    "        T%d = vec4(floor(d%d * %s + 0.5) %s r%d ? 1.0 : 0.0);\n",
+                  t, t, t, mx, t, t, mx, op[func], t);
+         } else {
+             emit(o, "        T%d = vec4(d%d %s 0.0 ? 1.0 : 0.0);\n", t, t, op[func]);
 diff --git a/src/nv2a_vk/nv2a_vk.c b/src/nv2a_vk/nv2a_vk.c
 index 5d4d572..a2dcfe0 100644
 --- a/src/nv2a_vk/nv2a_vk.c
