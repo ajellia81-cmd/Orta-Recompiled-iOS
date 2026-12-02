@@ -628,19 +628,31 @@ index 5843969..b6bbf39 100644
       * there - option-p's decision after held pictures on the Odin's display source (0.1-0.5 s, 3 of 6 runs); the
       * display only when chosen ("display+..." in the settings file) until a worst-second check passes there */
 diff --git a/src/nv2a_gl/gl_psh.c b/src/nv2a_gl/gl_psh.c
-index 49129a0..b182460 100644
+index 49129a0..89a2616 100644
 --- a/src/nv2a_gl/gl_psh.c
 +++ b/src/nv2a_gl/gl_psh.c
-@@ -238,6 +238,8 @@ static int input_stage(const Nv2aPshKey *k, int t)
+@@ -238,6 +238,9 @@ static int input_stage(const Nv2aPshKey *k, int t)
      return s < t ? s : t - 1;
  }
  
 +int nv2a_shader_shadow_slack;   /* nv2a_vk: units of slack in shadow-map compares (D32F host depth) */
++int nv2a_shader_shadow_force;   /* nv2a_vk, RECOMP_VK_SHADOW_FORCE: 1 = every shadow compare passes, 2 = fails (A/B) */
 +
  static void tex_fetch(Out *o, int t, uint32_t mode, const Nv2aPshKey *k)
  {
      /* A shadow map (nv2a_vk binds the depth buffer drawn at the texture's address): the stored depth, in the
-@@ -259,9 +261,28 @@ static void tex_fetch(Out *o, int t, uint32_t mode, const Nv2aPshKey *k)
+@@ -252,6 +255,10 @@ static void tex_fetch(Out *o, int t, uint32_t mode, const Nv2aPshKey *k)
+             emit(o, "    vec4 T%d = vec4(%s);\n", t, func == 7 ? "1.0" : "0.0");
+             return;
+         }
++        if (nv2a_shader_shadow_force) {
++            emit(o, "    vec4 T%d = vec4(%s);\n", t, nv2a_shader_shadow_force == 1 ? "1.0" : "0.0");
++            return;
++        }
+         emit(o, "    vec4 T%d;\n"
+                 "    {\n"
+                 "        float q%d = abs(vT%d.w) > 1e-8 ? vT%d.w : 1.0;\n"
+@@ -259,9 +266,28 @@ static void tex_fetch(Out *o, int t, uint32_t mode, const Nv2aPshKey *k)
               t, t, t, t, t, t, t, t, t);
          if (mode == 2) {
              const char *mx = (k->shadow >> (4 + t)) & 1u ? "65535.0" : "16777215.0";
@@ -671,8 +683,27 @@ index 49129a0..b182460 100644
          } else {
              emit(o, "        T%d = vec4(d%d %s 0.0 ? 1.0 : 0.0);\n", t, t, op[func]);
          }
+@@ -745,5 +771,18 @@ int nv2a_gl_psh(const Nv2aPshKey *k, char *buf, size_t cap)
+         "    else if (u_alpha_func == 0x206) pass = ar >= u_alpha_ref;\n"
+         "    if (!pass) discard;\n"
+         "}\n");
++    if ((k->shadow & 0xFu) && !o.overflow) {   /* iOS diagnostic 2026-12-02: the dragon's shadow-tested pixel shader */
++        static uint32_t logged[8];
++        static int nl;
++        int q, seen = 0;
++        uint32_t h = 2166136261u;
++        const char *c;
++        for (c = buf; c < buf + (cap - o.left); c++) h = (h ^ (uint8_t)*c) * 16777619u;
++        for (q = 0; q < nl; q++) seen |= logged[q] == h;
++        if (!seen && nl < 8) {
++            logged[nl++] = h;
++            fprintf(stderr, "[PSHDUMP] shadow %X begin\n%.*s\n[PSHDUMP] end\n", k->shadow, (int)(cap - o.left), buf);
++        }
++    }
+     return o.overflow ? -1 : (int)(cap - o.left);
+ }
 diff --git a/src/nv2a_vk/nv2a_vk.c b/src/nv2a_vk/nv2a_vk.c
-index 5d4d572..38e37e4 100644
+index 5d4d572..87caac5 100644
 --- a/src/nv2a_vk/nv2a_vk.c
 +++ b/src/nv2a_vk/nv2a_vk.c
 @@ -71,13 +71,110 @@
@@ -902,7 +933,7 @@ index 5d4d572..38e37e4 100644
      uint32_t ndext = 0;
      const char *layers[1];
      uint32_t nlayers = 0;
-@@ -6267,6 +6403,12 @@ static int ready(void)
+@@ -6267,6 +6403,20 @@ static int ready(void)
              s_aniso = pp.limits.maxSamplerAnisotropy;
      }
      nv2a_shader_depth_clamp = s_have_depth_clamp;
@@ -911,11 +942,19 @@ index 5d4d572..38e37e4 100644
 +        const char *e = getenv("RECOMP_VK_SHADOW_SLACK");
 +        nv2a_shader_shadow_slack = e ? atoi(e) : 0;     /* set below for D32F once the format is chosen */
 +        (void)nv2a_shader_shadow_slack;
++        {
++            extern int nv2a_shader_shadow_force;
++            const char *fe = getenv("RECOMP_VK_SHADOW_FORCE");
++            nv2a_shader_shadow_force = fe ? atoi(fe) : 0;
++            if (nv2a_shader_shadow_force)
++                fprintf(stderr, "  [VK] shadow-map compares forced to %s (RECOMP_VK_SHADOW_FORCE)\n",
++                        nv2a_shader_shadow_force == 1 ? "pass" : "fail");
++        }
 +    }
      {
          VkFormatProperties fp;
          const char *df = getenv("RECOMP_VK_DEPTH_FMT");
-@@ -6276,6 +6418,11 @@ static int ready(void)
+@@ -6276,6 +6426,11 @@ static int ready(void)
          if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
                  || (df && (df[0] == 'd' || df[0] == 'D') && df[1] == '3'))
              s_depth_fmt = VK_FORMAT_D32_SFLOAT_S8_UINT;
@@ -927,7 +966,7 @@ index 5d4d572..38e37e4 100644
          {
              /* Shadow maps sample a depth buffer (bind_stage). RECOMP_VK_SHADOW=0: they sample the dummy, as
               * before. */
-@@ -6310,7 +6457,7 @@ static int ready(void)
+@@ -6310,7 +6465,7 @@ static int ready(void)
          snprintf(w, sizeof w, "The window's Vulkan surface could not be created (SDL: %s).", SDL_GetError());
          vk_fatal(w);
      }
@@ -936,7 +975,7 @@ index 5d4d572..38e37e4 100644
      if (!s_headless)
          SDL_AddEventWatch(sc_event_watch, NULL);    /* background / foreground: the surface's life */
  #endif
-@@ -6345,6 +6492,13 @@ static int ready(void)
+@@ -6345,6 +6500,13 @@ static int ready(void)
                      s_have_budget = 1;
                      break;
                  }
@@ -950,7 +989,7 @@ index 5d4d572..38e37e4 100644
      }
      {
          /* Optional: VK_EXT_graphics_pipeline_library with fast linking - SHADER COMPILE: HYBRID links the prebuilt
-@@ -7144,12 +7298,30 @@ static VkFormat vertex_format(uint32_t type, uint32_t size)
+@@ -7144,12 +7306,30 @@ static VkFormat vertex_format(uint32_t type, uint32_t size)
  /* s_baked_vi: the vertex formats upload_vertices will bind, for the pipeline
   * key -- the device format of a direct attribute, float4 for the converted
   * and the absent ones. */
@@ -982,7 +1021,7 @@ index 5d4d572..38e37e4 100644
              f = vertex_format(b->direct[a].type, b->direct[a].size);
          out[a] = (uint8_t)(f != VK_FORMAT_UNDEFINED ? f : VK_FORMAT_R32G32B32A32_SFLOAT);
      }
-@@ -7339,7 +7511,7 @@ static int upload_vertices(const Nv2aRawBatch *b)
+@@ -7339,7 +7519,7 @@ static int upload_vertices(const Nv2aRawBatch *b)
          fmt[a] = VK_FORMAT_UNDEFINED;
          if (!(b->attr_direct & (1u << a)))
              continue;
@@ -991,7 +1030,7 @@ index 5d4d572..38e37e4 100644
          if (fmt[a] != VK_FORMAT_UNDEFINED)
              direct |= (uint16_t)(1u << a);
          else
-@@ -8033,13 +8205,17 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8033,13 +8213,17 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
          pend_flush();                            /* the pending batch: never squashed */
          s_sq_on = sq;                            /* this draw's upload only */
      }
@@ -1011,7 +1050,7 @@ index 5d4d572..38e37e4 100644
      s_drew_any = 1;
      psh_key(r, &pk);
      if (async_on()) {
-@@ -8060,8 +8236,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8060,8 +8244,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              if (dt > s_ses_prog_max_ns) s_ses_prog_max_ns = dt;
          }
      }
@@ -1023,7 +1062,7 @@ index 5d4d572..38e37e4 100644
      s_hz_draws++;
  
      /* Textures first: uploads end the rendering pass. */
-@@ -8094,6 +8272,72 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8094,6 +8280,72 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
      key.samples = s->ms;                     /* MSAA: the presented surface's sample count */
      if (s_baked_vi)
          vertex_formats(b, key.vfmt);
@@ -1096,7 +1135,7 @@ index 5d4d572..38e37e4 100644
      if (async) {
          VkProg *got = NULL;
          pipe = p ? pipe_lookup(&key) : VK_NULL_HANDLE;
-@@ -8103,8 +8347,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8103,8 +8355,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              s_hz_async_ns += hz_now() - ta;
              p = got;
          }
@@ -1108,7 +1147,7 @@ index 5d4d572..38e37e4 100644
          if (p)
              p->used = s_frame;
          else {
-@@ -8115,8 +8361,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8115,8 +8369,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
      } else {
          pipe = pipe_get(&key);
      }
@@ -1120,7 +1159,7 @@ index 5d4d572..38e37e4 100644
      {
          /* RECOMP_VK_UBER_FORCE=1 (hybrid criterion (a), image equality): every draw the uber FS covers is drawn by it,
           * also when its specialised shader exists - the same frames with and without, compared per pixel. */
-@@ -8150,7 +8398,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8150,7 +8406,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              }
          if (s_f->ring_off + need > RING_BYTES) {
              void *tmp;
@@ -1129,7 +1168,7 @@ index 5d4d572..38e37e4 100644
              ring_alloc(RING_BYTES, 16, &tmp);       /* forces the flush */
              s_f->ring_off = 0;
          }
-@@ -11245,6 +11493,15 @@ static void vk_flip(void)
+@@ -11245,6 +11501,15 @@ static void vk_flip(void)
              while (next < n && s_frame >= at[next])
                  nv2a_vk_set_async_mode(mode[next++]);
          }
@@ -1145,7 +1184,7 @@ index 5d4d572..38e37e4 100644
          {
              static uint32_t said_progs, said_pipes;
              static uint64_t said_ns;
-@@ -11651,6 +11908,11 @@ static void vk_flip(void)
+@@ -11651,6 +11916,11 @@ static void vk_flip(void)
                  if (!s_boot_on                    /* the boot video keeps its own aspect */
                      && (xbox_present_wide() || (xbox_video_widescreen() && stretch_43())) && lw < lh * 1.5f)
                      lw = lh * (float)xbox_video_aspect();
