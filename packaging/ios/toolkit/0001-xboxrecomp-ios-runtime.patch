@@ -627,83 +627,35 @@ index 5843969..b6bbf39 100644
      /* Linux / Android have a display vblank since 2026-11-24 (DRM / the Choreographer), but auto stays the timer
       * there - option-p's decision after held pictures on the Odin's display source (0.1-0.5 s, 3 of 6 runs); the
       * display only when chosen ("display+..." in the settings file) until a worst-second check passes there */
-diff --git a/src/nv2a_gl/gl_psh.c b/src/nv2a_gl/gl_psh.c
-index 49129a0..89a2616 100644
---- a/src/nv2a_gl/gl_psh.c
-+++ b/src/nv2a_gl/gl_psh.c
-@@ -238,6 +238,9 @@ static int input_stage(const Nv2aPshKey *k, int t)
-     return s < t ? s : t - 1;
- }
+diff --git a/src/nv2a_gl/gl_vsh.c b/src/nv2a_gl/gl_vsh.c
+index b3e420f..1a4af34 100644
+--- a/src/nv2a_gl/gl_vsh.c
++++ b/src/nv2a_gl/gl_vsh.c
+@@ -373,10 +373,21 @@ static const char s_vk_clip_clamp[] =
+  * front-end floor (a few huge triangles) came out deeper than the mirrored
+  * car under it, and the translucent floor depth-failed over the
+  * reflection, which then showed as a solid upside-down car. */
++/* A vertex a hair past the near or far plane is put on it (in front of the eye only, w > 0, and only within
++ * 1/1000 of the depth range, so no depth plane bends in a way that shows). XDK screen-space quads sit at
++ * z = zmax exactly, and zmax * (1/zmax) in float can come out one step above 1: MoltenVK on iOS (2026-12-03)
++ * then clipped Panzer Dragoon Orta's stencil-mark quad at every hit of the dragon - the stencil it should have
++ * set stayed 0 and the dragon, drawn where it is 1, vanished but for a part. PC GPUs clamp there (depthClamp);
++ * the GL back end clamps every vertex for the same reason (NFSU2's loading screen at z = 1.0, Eden). */
+ static const char s_vk_clip_free[] =
+     "vec4 nv2a_clip(vec3 sw, float w) {\n"
++    "    float z = sw.z * u_surf.z;\n"
++    "    if (w > 0.0) {\n"
++    "        if (z > w && z <= w * 1.001) z = w;\n"
++    "        else if (z < 0.0 && z >= -w * 0.001) z = 0.0;\n"
++    "    }\n"
+     "    sw.xy = nv2a_snap(sw.xy, w);\n"
+-    "    return vec4(sw.x * u_surf.x - w, sw.y * u_surf.y - w, sw.z * u_surf.z, w);\n"
++    "    return vec4(sw.x * u_surf.x - w, sw.y * u_surf.y - w, z, w);\n"
+     "}\n";
  
-+int nv2a_shader_shadow_slack;   /* nv2a_vk: units of slack in shadow-map compares (D32F host depth) */
-+int nv2a_shader_shadow_force;   /* nv2a_vk, RECOMP_VK_SHADOW_FORCE: 1 = every shadow compare passes, 2 = fails (A/B) */
-+
- static void tex_fetch(Out *o, int t, uint32_t mode, const Nv2aPshKey *k)
- {
-     /* A shadow map (nv2a_vk binds the depth buffer drawn at the texture's address): the stored depth, in the
-@@ -252,6 +255,10 @@ static void tex_fetch(Out *o, int t, uint32_t mode, const Nv2aPshKey *k)
-             emit(o, "    vec4 T%d = vec4(%s);\n", t, func == 7 ? "1.0" : "0.0");
-             return;
-         }
-+        if (nv2a_shader_shadow_force) {
-+            emit(o, "    vec4 T%d = vec4(%s);\n", t, nv2a_shader_shadow_force == 1 ? "1.0" : "0.0");
-+            return;
-+        }
-         emit(o, "    vec4 T%d;\n"
-                 "    {\n"
-                 "        float q%d = abs(vT%d.w) > 1e-8 ? vT%d.w : 1.0;\n"
-@@ -259,9 +266,28 @@ static void tex_fetch(Out *o, int t, uint32_t mode, const Nv2aPshKey *k)
-              t, t, t, t, t, t, t, t, t);
-         if (mode == 2) {
-             const char *mx = (k->shadow >> (4 + t)) & 1u ? "65535.0" : "16777215.0";
-+            /* The stored depth as the integer the hardware's 24 / 16-bit buffer holds: round(). With a D24S8 host
-+             * buffer d * max is that integer already; with D32F (iOS / MoltenVK, many Android GPUs) it was the
-+             * unrounded depth and an EQUAL / LEQUAL against the texcoord's r failed by a hair - Orta's dragon,
-+             * shadow-tested against its own depth at a hit, vanished (whole or half) on iOS, fine on PC (2026-12-02). */
-+            /* D32F host depth also gives polygon offset in units of the depth's own exponent (Vulkan: 2^(e-23),
-+             * taken as e = -1), far less than the guest's fixed units when the shadow pass lies near (small
-+             * depth): the offset that keeps the hardware's self-comparison clean shrank and the dragon came out
-+             * blotched / half gone. So on D32F the compare has the hardware's slack: K units of the guest grid
-+             * in favour of a pass (K = nv2a_shader_shadow_slack, 0 on D24S8). */
-+            int K = nv2a_shader_shadow_slack;
-+            const char *pre = "", *post = "";
-+            char buf[48];
-+            if (K && (func == 1 || func == 3)) { snprintf(buf, sizeof buf, " - %d.0", K); post = buf; }
-+            else if (K && (func == 4 || func == 6)) { snprintf(buf, sizeof buf, " + %d.0", K); post = buf; }
-+            if (K && (func == 2 || func == 5)) {
-+                emit(o, "        float r%d = clamp(vT%d.z / q%d, 0.0, %s);\n"
-+                        "        T%d = vec4(abs(floor(d%d * %s + 0.5) - r%d) %s %d.0 ? 1.0 : 0.0);\n",
-+                     t, t, t, mx, t, t, mx, t, func == 2 ? "<=" : ">", K);
-+            } else
-             emit(o, "        float r%d = clamp(vT%d.z / q%d, 0.0, %s);\n"
--                    "        T%d = vec4(d%d * %s %s r%d ? 1.0 : 0.0);\n",
--                 t, t, t, mx, t, t, mx, op[func], t);
-+                    "        T%d = vec4(%sfloor(d%d * %s + 0.5)%s %s r%d ? 1.0 : 0.0);\n",
-+                 t, t, t, mx, t, pre, t, mx, post, op[func], t);
-         } else {
-             emit(o, "        T%d = vec4(d%d %s 0.0 ? 1.0 : 0.0);\n", t, t, op[func]);
-         }
-@@ -745,5 +771,18 @@ int nv2a_gl_psh(const Nv2aPshKey *k, char *buf, size_t cap)
-         "    else if (u_alpha_func == 0x206) pass = ar >= u_alpha_ref;\n"
-         "    if (!pass) discard;\n"
-         "}\n");
-+    if ((k->shadow & 0xFu) && !o.overflow) {   /* iOS diagnostic 2026-12-02: the dragon's shadow-tested pixel shader */
-+        static uint32_t logged[8];
-+        static int nl;
-+        int q, seen = 0;
-+        uint32_t h = 2166136261u;
-+        const char *c;
-+        for (c = buf; c < buf + (cap - o.left); c++) h = (h ^ (uint8_t)*c) * 16777619u;
-+        for (q = 0; q < nl; q++) seen |= logged[q] == h;
-+        if (!seen && nl < 8) {
-+            logged[nl++] = h;
-+            fprintf(stderr, "[PSHDUMP] shadow %X begin\n%.*s\n[PSHDUMP] end\n", k->shadow, (int)(cap - o.left), buf);
-+        }
-+    }
-     return o.overflow ? -1 : (int)(cap - o.left);
- }
+ int nv2a_shader_vk;
 diff --git a/src/nv2a_vk/nv2a_vk.c b/src/nv2a_vk/nv2a_vk.c
-index 5d4d572..6002e2e 100644
+index 5d4d572..2adc895 100644
 --- a/src/nv2a_vk/nv2a_vk.c
 +++ b/src/nv2a_vk/nv2a_vk.c
 @@ -71,13 +71,110 @@
@@ -817,16 +769,7 @@ index 5d4d572..6002e2e 100644
  #include <math.h>
  #include <stddef.h>
  #include <stdio.h>
-@@ -126,6 +223,8 @@ static uint64_t s_hz_pipe_ns, s_hz_surf_ns;
-  * list / async compile): programs (glslang + modules) and draw pipelines (vkCreateGraphicsPipelines), count,
-  * sum and longest single one. "[vk] first compiles" line (ses_compile_line), at most every 5 s while it changes. */
- static uint32_t s_ses_progs, s_ses_pipes;
-+/* iOS diagnostic (2026-12-01): draws dropped per frame, by reason (the dragon vanishing at its first hit) */
-+static uint32_t s_dsk_async, s_dsk_target, s_dsk_prog, s_dsk_pipe, s_dsk_ring, s_dsk_prim;
- static uint64_t s_ses_prog_ns, s_ses_prog_max_ns, s_ses_pipe_ns, s_ses_pipe_max_ns;
- static uint64_t hz_now(void)
- {
-@@ -977,6 +1076,14 @@ static void scale_failed(void)
+@@ -977,6 +1074,14 @@ static void scale_failed(void)
              s_scale_x, s_scale, 1.0 + 0.25 * i);
  }
  
@@ -841,7 +784,7 @@ index 5d4d572..6002e2e 100644
  void nv2a_vk_set_render_scale(double factor, int wide)
  {
      s_opt_wide = wide ? 1 : 0;
-@@ -3108,6 +3215,10 @@ static void *compile_thread(void *arg)
+@@ -3108,6 +3213,10 @@ static void *compile_thread(void *arg)
      glslang_shader_t *sh;
      glslang_program_t *pr;
  
@@ -852,7 +795,7 @@ index 5d4d572..6002e2e 100644
      memset(&in, 0, sizeof in);
      in.language = GLSLANG_SOURCE_GLSL;
      in.stage = j->stage;
-@@ -4037,6 +4148,10 @@ static VkPipeline ub_pre_build(VkShaderModule vsm)
+@@ -4037,6 +4146,10 @@ static VkPipeline ub_pre_build(VkShaderModule vsm)
  static int SDLCALL ub_worker(void *arg)
  {
      (void)arg;
@@ -863,7 +806,7 @@ index 5d4d572..6002e2e 100644
      SDL_LockMutex(s_ub_mx);
      for (;;) {
          int i, job = -1;
-@@ -4648,6 +4763,10 @@ static uint64_t   s_async_wait_sum_ns;
+@@ -4648,6 +4761,10 @@ static uint64_t   s_async_wait_sum_ns;
  static int SDLCALL async_worker(void *arg)
  {
      (void)arg;
@@ -874,7 +817,7 @@ index 5d4d572..6002e2e 100644
      SDL_LockMutex(s_aj_mx);
      for (;;) {
          AsyncJob *j = NULL;
-@@ -4693,7 +4812,7 @@ static int SDLCALL async_worker(void *arg)
+@@ -4693,7 +4810,7 @@ static int SDLCALL async_worker(void *arg)
   * long frames equal, the uber FS ~2.2x a specialised one only while a shader is built), WAIT on Android (the
   * graphics-pipeline-library path on Turnip not measured yet; HYBRID stays selectable there). Without
   * VK_EXT_graphics_pipeline_library HYBRID draws as WAIT. */
@@ -883,7 +826,7 @@ index 5d4d572..6002e2e 100644
  #define ASYNC_DEFAULT 2
  #else
  #define ASYNC_DEFAULT 3
-@@ -5630,15 +5749,19 @@ static int sc_extent_changed(void)
+@@ -5630,15 +5747,19 @@ static int sc_extent_changed(void)
      sc_choose(&caps, &e, &pre);
      return e.width != 0xFFFFFFFFu && (e.width != s_sc_extent.width || e.height != s_sc_extent.height);
  }
@@ -904,7 +847,7 @@ index 5d4d572..6002e2e 100644
      }
      return true;
  }
-@@ -5684,6 +5807,19 @@ static int surface_recreate(void)
+@@ -5684,6 +5805,19 @@ static int surface_recreate(void)
  static int sc_ready(void)
  {
      static unsigned retry;
@@ -924,7 +867,7 @@ index 5d4d572..6002e2e 100644
      if (SDL_GetAtomicInt(&s_sc_background))
          return 0;
      if (!SDL_GetAtomicInt(&s_sc_lost) && s_swapchain)
-@@ -6041,7 +6177,7 @@ static int ready(void)
+@@ -6041,7 +6175,7 @@ static int ready(void)
      VkPhysicalDeviceExtendedDynamicStateFeaturesEXT feds =
          { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT };
      VkPhysicalDeviceFeatures have;
@@ -933,40 +876,7 @@ index 5d4d572..6002e2e 100644
      uint32_t ndext = 0;
      const char *layers[1];
      uint32_t nlayers = 0;
-@@ -6267,6 +6403,20 @@ static int ready(void)
-             s_aniso = pp.limits.maxSamplerAnisotropy;
-     }
-     nv2a_shader_depth_clamp = s_have_depth_clamp;
-+    {
-+        extern int nv2a_shader_shadow_slack;
-+        const char *e = getenv("RECOMP_VK_SHADOW_SLACK");
-+        nv2a_shader_shadow_slack = e ? atoi(e) : 0;     /* set below for D32F once the format is chosen */
-+        (void)nv2a_shader_shadow_slack;
-+        {
-+            extern int nv2a_shader_shadow_force;
-+            const char *fe = getenv("RECOMP_VK_SHADOW_FORCE");
-+            nv2a_shader_shadow_force = fe ? atoi(fe) : 0;
-+            if (nv2a_shader_shadow_force)
-+                fprintf(stderr, "  [VK] shadow-map compares forced to %s (RECOMP_VK_SHADOW_FORCE)\n",
-+                        nv2a_shader_shadow_force == 1 ? "pass" : "fail");
-+        }
-+    }
-     {
-         VkFormatProperties fp;
-         const char *df = getenv("RECOMP_VK_DEPTH_FMT");
-@@ -6276,6 +6426,11 @@ static int ready(void)
-         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)
-                 || (df && (df[0] == 'd' || df[0] == 'D') && df[1] == '3'))
-             s_depth_fmt = VK_FORMAT_D32_SFLOAT_S8_UINT;
-+        if (s_depth_fmt == VK_FORMAT_D32_SFLOAT_S8_UINT && !getenv("RECOMP_VK_SHADOW_SLACK")) {
-+            extern int nv2a_shader_shadow_slack;
-+            nv2a_shader_shadow_slack = 64;
-+            fprintf(stderr, "  [VK] D32F depth: shadow-map compares with %d units of slack\n", nv2a_shader_shadow_slack);
-+        }
-         {
-             /* Shadow maps sample a depth buffer (bind_stage). RECOMP_VK_SHADOW=0: they sample the dummy, as
-              * before. */
-@@ -6310,7 +6465,7 @@ static int ready(void)
+@@ -6310,7 +6444,7 @@ static int ready(void)
          snprintf(w, sizeof w, "The window's Vulkan surface could not be created (SDL: %s).", SDL_GetError());
          vk_fatal(w);
      }
@@ -975,7 +885,7 @@ index 5d4d572..6002e2e 100644
      if (!s_headless)
          SDL_AddEventWatch(sc_event_watch, NULL);    /* background / foreground: the surface's life */
  #endif
-@@ -6345,6 +6500,13 @@ static int ready(void)
+@@ -6345,6 +6479,13 @@ static int ready(void)
                      s_have_budget = 1;
                      break;
                  }
@@ -989,498 +899,7 @@ index 5d4d572..6002e2e 100644
      }
      {
          /* Optional: VK_EXT_graphics_pipeline_library with fast linking - SHADER COMPILE: HYBRID links the prebuilt
-@@ -6718,6 +6880,8 @@ static void zstats_report(uint32_t frame)
-  * factor -1.25/bias -5 and -1.5/-6 z-fought without this (M4). Off for
-  * comparisons: RECOMP_VK_DEPTH_BIAS=0. */
- static int s_bias_on = -1;
-+static int s_diag_now;   /* RECOMP_VK_DIAG_DRAGON for the current draw (vk_draw_raw) */
-+static int s_dlog_trig;  /* [DRAGON]: the dragon colour inputs changed - [DRAWLOG] takes the next frames */
- static uint32_t zmax_of(const uint32_t *r);
- 
- static void depth_bias(const uint32_t *r, VkPrimitiveTopology topo, float *c, float *sl)
-@@ -6761,10 +6925,10 @@ static void apply_dynamic(const uint32_t *r, int has_depth, VkPrimitiveTopology
-     d.cullmode = r[0x39C / 4];
-     d.front = r[0x3A0 / 4];
-     d.topo = (uint32_t)topo;
--    d.dtest = has_depth && r[0x30C / 4];
-+    d.dtest = has_depth && r[0x30C / 4] && !(s_diag_now & 2);
-     d.dwrite = has_depth && r[0x35C / 4];
-     d.dop = r[0x354 / 4];
--    d.stest = has_depth && r[0x32C / 4];
-+    d.stest = has_depth && r[0x32C / 4] && !(s_diag_now & 4);
-     if (d.stest) {
-         d.sfail = r[0x370 / 4]; d.szfail = r[0x374 / 4]; d.spass = r[0x378 / 4];
-         d.sop = r[0x364 / 4]; d.smask = r[0x36C / 4] & 0xFF; d.swrite = r[0x360 / 4] & 0xFF;
-@@ -7144,12 +7308,30 @@ static VkFormat vertex_format(uint32_t type, uint32_t size)
- /* s_baked_vi: the vertex formats upload_vertices will bind, for the pipeline
-  * key -- the device format of a direct attribute, float4 for the converted
-  * and the absent ones. */
-+/* Metal (MoltenVK, s_baked_vi) fetches a vertex attribute only from a 4-byte aligned place with a stride that is a
-+ * multiple of 4; the NV2A takes 2-byte steps. Such an attribute goes the converted way (float4, stride 16) instead
-+ * of direct. iOS 2026-12-02: the dragon vanished at every hit (fine on the PC port) - test of this. */
-+static int metal_misaligned(const Nv2aRawBatch *b, uint32_t a)
-+{
-+    if (!s_baked_vi || !((b->direct[a].stride | (uint32_t)(uintptr_t)b->direct[a].ptr) & 3u))
-+        return 0;
-+    {
-+        static unsigned told;
-+        if (told < 8) {
-+            told++;
-+            fprintf(stderr, "  [VK] attribute %u at %p stride %u type %u size %u: not 4-byte aligned, converted (frame %u)\n",
-+                    a, (const void *)b->direct[a].ptr, b->direct[a].stride, b->direct[a].type, b->direct[a].size, s_frame);
-+        }
-+    }
-+    return 1;
-+}
-+
- static void vertex_formats(const Nv2aRawBatch *b, uint8_t out[NV2A_RAW_ATTRS])
- {
-     uint32_t a;
-     for (a = 0; a < NV2A_RAW_ATTRS; a++) {
-         VkFormat f = VK_FORMAT_UNDEFINED;
--        if (b->attr_direct & (1u << a))
-+        if ((b->attr_direct & (1u << a)) && !metal_misaligned(b, a))
-             f = vertex_format(b->direct[a].type, b->direct[a].size);
-         out[a] = (uint8_t)(f != VK_FORMAT_UNDEFINED ? f : VK_FORMAT_R32G32B32A32_SFLOAT);
-     }
-@@ -7339,7 +7521,7 @@ static int upload_vertices(const Nv2aRawBatch *b)
-         fmt[a] = VK_FORMAT_UNDEFINED;
-         if (!(b->attr_direct & (1u << a)))
-             continue;
--        fmt[a] = vertex_format(b->direct[a].type, b->direct[a].size);
-+        fmt[a] = metal_misaligned(b, a) ? VK_FORMAT_UNDEFINED : vertex_format(b->direct[a].type, b->direct[a].size);
-         if (fmt[a] != VK_FORMAT_UNDEFINED)
-             direct |= (uint16_t)(1u << a);
-         else
-@@ -7788,6 +7970,9 @@ static int pend_append(const Nv2aRawBatch *b, int changed)
- }
- 
- static int s_draw_mark, s_draw_mark_frame;     /* RECOMP_VK_DRAW_MARK (vk_draw_raw) */
-+/* iOS diagnostic 2026-12-03, RECOMP_VK_DIAG_DRAGON: shadow-tested draws of 1000+ vertices (the dragon's colour
-+ * pass; its rider has 255) - bit 1 solid magenta, bit 2 no depth test. Tells geometry from depth from colour. */
-+static int s_diag_dragon = -1;
- 
- static void vk_draw_raw(const Nv2aRawBatch *b)
- {
-@@ -8033,15 +8218,264 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
-         pend_flush();                            /* the pending batch: never squashed */
-         s_sq_on = sq;                            /* this draw's upload only */
-     }
--    if (!prim_indices(b, &idx, &n, &topo, &cls) || !n)
-+    if (!prim_indices(b, &idx, &n, &topo, &cls) || !n) {
-+        s_dsk_prim++;
-         return;
-+    }
-     VT("draw: prim %u idx %u verts %u attrs %04X direct %04X xform %u surf %08X zeta %08X\n", b->prim, n,
-        b->vertex_count, b->attr_present, b->attr_direct, b->xform, b->surface.color_va, b->zeta_va);
-     s = target(&b->surface, b->zeta_va, &d);
--    if (!s)
-+    if (!s) {
-+        s_dsk_target++;
-         return;
-+    }
-     s_drew_any = 1;
-     psh_key(r, &pk);
-+    if (s_diag_dragon < 0) {
-+        const char *e = getenv("RECOMP_VK_DIAG_DRAGON");
-+        s_diag_dragon = e ? atoi(e) : 0;
-+        if (s_diag_dragon)
-+            fprintf(stderr, "  [VK] RECOMP_VK_DIAG_DRAGON=%d: the dragon's colour pass%s%s%s\n", s_diag_dragon,
-+                    (s_diag_dragon & 1) ? " in magenta" : "", (s_diag_dragon & 2) ? " without depth test" : "", (s_diag_dragon & 4) ? " without stencil test" : "");
-+    }
-+    s_diag_now = s_diag_dragon && (pk.shadow & 0xFu) && b->vertex_count >= 1000 ? s_diag_dragon : 0;
-+    {
-+        /* iOS diagnostic 2026-12-03: the dragon's own pass is fine on the CPU even while it vanishes - so the draws
-+         * that follow it (a hit effect painting over it?) and any other draw of its mesh: the 10 draws after the
-+         * dragon's last colour pass of a frame, written whenever that list changes. */
-+        static uint32_t fr = 0xFFFFFFFFu, after = 0, nsig, prevh, lines2;
-+        static const uint8_t *dptr;
-+        static char buf[2400];
-+        static int bl;
-+        int is_dragon = (pk.shadow & 0xFu) && b->vertex_count >= 1000;
-+        if (fr != s_frame) {
-+            uint32_t h = 2166136261u;
-+            int i;
-+            for (i = 0; i < bl; i++) h = (h ^ (uint8_t)buf[i]) * 16777619u;
-+            if (bl && h != prevh && lines2 < 3000) {
-+                lines2++;
-+                fprintf(stderr, "[AFTER] f%u%s\n", fr, buf);
-+            }
-+            prevh = bl ? h : prevh;
-+            fr = s_frame;
-+            after = 0;
-+            bl = 0;
-+            buf[0] = 0;
-+        }
-+        if (is_dragon) {
-+            after = 10;
-+            bl = 0;
-+            buf[0] = 0;
-+            dptr = (b->attr_direct & 1u) ? b->direct[0].ptr : NULL;
-+        } else if ((after || (dptr && (b->attr_direct & 1u) && b->direct[0].ptr == dptr))
-+                   && bl < (int)sizeof buf - 160) {
-+            if (after) after--;
-+            bl += snprintf(buf + bl, sizeof buf - (size_t)bl,
-+                           " | %sx%u v%u p%u -> %08X bl%X %X/%X cm%X z%X/%X/%X a%X t%08X,%08X,%08X,%08X sh%X",
-+                           (dptr && (b->attr_direct & 1u) && b->direct[0].ptr == dptr) ? "MESH " : "",
-+                           b->xform, b->vertex_count, b->prim, b->color_va, r[0x304 / 4], r[0x344 / 4],
-+                           r[0x348 / 4], r[0x358 / 4], r[0x30C / 4], r[0x354 / 4], r[0x35C / 4], r[0x300 / 4],
-+                           b->tex_va[0], b->tex_va[1], b->tex_va[2], b->tex_va[3], pk.shadow);
-+        }
-+    }
-+    if (r[0x32C / 4] && r[0x364 / 4] == 0x207 && !r[0x358 / 4] && b->vertex_count <= 8) {
-+        /* iOS diagnostic 2026-12-03: at every hit the game marks stencil 1 with this quad (colour off, stencil
-+         * ALWAYS REPLACE) and then draws the dragon with stencil EQUAL 1 - the dragon vanishes except a part, so
-+         * where does the quad land? Its vertices before and after the transform, 8 times. */
-+        static uint32_t nq;
-+        if (nq < 8) {
-+            uint32_t v, a, q;
-+            nq++;
-+            fprintf(stderr, "[STMARK] f%u xform %u prim %u verts %u idx %u surf %ux%u (%ux%u) clip %08X %08X win %08X/%08X "
-+                    "zmax %u stencil op %X/%X/%X ref %X mask %X write %X depth %X/%X/%X attrs %04X/%04X\n",
-+                    s_frame, b->xform, b->prim, b->vertex_count, b->index_count, b->surface.width, b->surface.height,
-+                    b->surface.clip_x, b->surface.clip_y, r[0x200 / 4], r[0x204 / 4], r[0x2C0 / 4], r[0x2E0 / 4],
-+                    zmax_of(r), r[0x370 / 4], r[0x374 / 4], r[0x378 / 4], r[0x368 / 4], r[0x36C / 4], r[0x360 / 4],
-+                    r[0x30C / 4], r[0x354 / 4], r[0x35C / 4], b->attr_present, b->attr_direct);
-+            if (b->xform == 2 && b->vp_program && b->vp_consts) {
-+                for (q = 0; q < b->vp_slots && q < NV2A_VSH_SLOTS; q++)
-+                    nv2a_vsh_set_instruction(q, b->vp_program[q]);
-+                for (q = 0; q < b->vp_const_count && q < 192; q++)
-+                    nv2a_vsh_set_constant(q, b->vp_consts[q]);
-+                nv2a_vsh_set_start_slot(b->vp_start);
-+            }
-+            for (v = 0; v < b->vertex_count; v++) {
-+                float in[NV2A_VSH_INPUTS][4];
-+                Nv2aVshOutput o;
-+                memset(&o, 0, sizeof o);
-+                for (a = 0; a < NV2A_VSH_INPUTS && a < NV2A_RAW_ATTRS; a++) {
-+                    if (b->attr_direct & (1u << a))
-+                        attr_to_float4(b, a, v, in[a]);
-+                    else if (b->attr_present & (1u << a))
-+                        memcpy(in[a], b->attrs + ((size_t)v * NV2A_RAW_ATTRS + a) * 4, sizeof in[a]);
-+                    else
-+                        memcpy(in[a], b->attr_const[a], sizeof in[a]);
-+                }
-+                if (b->xform == 2) {
-+                    if (!b->vp_program || !b->vp_consts || !nv2a_vsh_run(in, &o)) memset(&o, 0, sizeof o);
-+                } else if (b->xform == 1) {
-+                    for (q = 0; q < 4; q++)
-+                        o.pos[q] = b->composite[4 * q] * in[0][0] + b->composite[4 * q + 1] * in[0][1]
-+                                 + b->composite[4 * q + 2] * in[0][2] + b->composite[4 * q + 3] * in[0][3];
-+                } else
-+                    memcpy(o.pos, in[0], sizeof o.pos);
-+                fprintf(stderr, "[STMARK]   v%u in %g %g %g %g -> %g %g %g %g (/w %g %g %g) idx %u\n", v, in[0][0],
-+                        in[0][1], in[0][2], in[0][3], o.pos[0], o.pos[1], o.pos[2], o.pos[3],
-+                        o.pos[3] != 0.0f ? o.pos[0] / o.pos[3] : 0.0f, o.pos[3] != 0.0f ? o.pos[1] / o.pos[3] : 0.0f,
-+                        o.pos[3] != 0.0f ? o.pos[2] / o.pos[3] : 0.0f, b->indices && v < b->index_count ? b->indices[v] : 0u);
-+            }
-+            fprintf(stderr, "[STMARK]   vp_offset %g %g %g %g aa %g %g\n", b->vp_offset[0], b->vp_offset[1],
-+                    b->vp_offset[2], b->vp_offset[3], b->aa_sx, b->aa_sy);
-+        }
-+    }
-+    if ((pk.shadow & 0xFu) && b->vertex_count >= 1000) {
-+        /* the hit flash: the dragon colour inputs (diffuse / specular values, material emission and alpha,
-+         * scene ambient, light 0, texture 0) - a change starts a [DRAWLOG] window, so a hit is written whole */
-+        static uint32_t lsig, ntrig;
-+        uint32_t sig = 2166136261u, q;
-+        const uint32_t *w3 = (const uint32_t *)b->attr_const[3], *w4 = (const uint32_t *)b->attr_const[4];
-+        for (q = 0; q < 4; q++) sig = (sig ^ w3[q]) * 16777619u;
-+        for (q = 0; q < 4; q++) sig = (sig ^ w4[q]) * 16777619u;
-+        for (q = 0x3A8 / 4; q <= 0x3B4 / 4; q++) sig = (sig ^ r[q]) * 16777619u;
-+        for (q = 0xA10 / 4; q < 0xA1C / 4; q++) sig = (sig ^ r[q]) * 16777619u;
-+        for (q = 0x1000 / 4; q < 0x1024 / 4; q++) sig = (sig ^ r[q]) * 16777619u;
-+        sig = (sig ^ b->tex_va[0]) * 16777619u;
-+        sig = (sig ^ r[0x0314 / 4] ^ r[0x0298 / 4] << 1 ^ r[0x03BC / 4] << 3) * 16777619u;
-+        if (sig != lsig && ntrig < 400) {
-+            const float *E = (const float *)&r[0x3A8 / 4], *A = (const float *)&r[0xA10 / 4];
-+            const float *L = (const float *)&r[0x1000 / 4];
-+            ntrig++;
-+            fprintf(stderr, "[DRAGON] f%u colour inputs: d %.3g %.3g %.3g %.3g s %.3g %.3g %.3g %.3g emis %.3g %.3g %.3g a %.3g "
-+                    "amb %.3g %.3g %.3g L0 amb %.3g %.3g %.3g dif %.3g %.3g %.3g spc %.3g %.3g %.3g lit %u colmat %X lmask %X t0 %08X\n",
-+                    s_frame, b->attr_const[3][0], b->attr_const[3][1], b->attr_const[3][2], b->attr_const[3][3],
-+                    b->attr_const[4][0], b->attr_const[4][1], b->attr_const[4][2], b->attr_const[4][3],
-+                    E[0], E[1], E[2], E[3], A[0], A[1], A[2], L[0], L[1], L[2], L[3], L[4], L[5], L[6], L[7], L[8],
-+                    r[0x0314 / 4], r[0x0298 / 4], r[0x03BC / 4], b->tex_va[0]);
-+            if (lsig)
-+                s_dlog_trig = 1;
-+            lsig = sig;
-+        }
-+    }
-+    if ((pk.shadow & 0xFu) && b->vertex_count >= 1000) {
-+        /* iOS diagnostic 2026-12-03 (the dragon vanishes on every hit; a solid colour without depth test vanishes
-+         * too, so its positions go wrong): every dragon colour pass runs on the CPU interpreter, and a line is
-+         * written whenever its screen box or its bad-vertex counts change - the CPU result against what the
-+         * GPU shows tells the input data from the shader translation. */
-+        static int on = -1;
-+        static uint32_t lines;
-+        static float lb[4];
-+        static uint32_t lbad = 0xFFFFFFFFu;
-+        if (on < 0) {
-+            const char *e = getenv("RECOMP_VK_DRAGON_VERTS");
-+            on = !e || *e != '0';
-+        }
-+        if (on && lines < 4000 && (b->xform != 2 || (b->vp_program && b->vp_consts))) {
-+            uint32_t v, a, c, nonfin = 0, wneg = 0, far_ = 0, inbad = 0, sum = 0;
-+            float bx0 = 1e30f, bx1 = -1e30f, by0 = 1e30f, by1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
-+            float px0 = 1e30f, px1 = -1e30f;
-+            float py0 = 1e30f, py1 = -1e30f, pw0 = 1e30f, pw1 = -1e30f;
-+            if (b->xform == 2) {
-+                for (c = 0; c < b->vp_slots && c < NV2A_VSH_SLOTS; c++)
-+                    nv2a_vsh_set_instruction(c, b->vp_program[c]);
-+                for (c = 0; c < b->vp_const_count && c < 192; c++)
-+                    nv2a_vsh_set_constant(c, b->vp_consts[c]);
-+                nv2a_vsh_set_start_slot(b->vp_start);
-+            }
-+            for (v = 0; v < b->vertex_count; v++) {
-+                float in[NV2A_VSH_INPUTS][4];
-+                Nv2aVshOutput o;
-+                for (a = 0; a < NV2A_VSH_INPUTS && a < NV2A_RAW_ATTRS; a++) {
-+                    if (b->attr_direct & (1u << a))
-+                        attr_to_float4(b, a, v, in[a]);
-+                    else if (b->attr_present & (1u << a))
-+                        memcpy(in[a], b->attrs + ((size_t)v * NV2A_RAW_ATTRS + a) * 4, sizeof in[a]);
-+                    else
-+                        memcpy(in[a], b->attr_const[a], sizeof in[a]);
-+                }
-+                for (a = 0; a < 4; a++) {
-+                    uint32_t u;
-+                    memcpy(&u, &in[0][a], 4);
-+                    sum = sum * 31u + u;
-+                    if (!isfinite(in[0][a])) inbad++;
-+                }
-+                if (in[0][0] < px0) px0 = in[0][0];
-+                if (in[0][0] > px1) px1 = in[0][0];
-+                if (in[0][1] < py0) py0 = in[0][1];
-+                if (in[0][1] > py1) py1 = in[0][1];
-+                if (in[0][3] < pw0) pw0 = in[0][3];
-+                if (in[0][3] > pw1) pw1 = in[0][3];
-+                if (b->xform == 2) {
-+                    if (!nv2a_vsh_run(in, &o))
-+                        continue;
-+                } else if (b->xform == 1) {
-+                    int i2;
-+                    for (i2 = 0; i2 < 4; i2++)
-+                        o.pos[i2] = b->composite[4 * i2] * in[0][0] + b->composite[4 * i2 + 1] * in[0][1]
-+                                    + b->composite[4 * i2 + 2] * in[0][2] + b->composite[4 * i2 + 3] * in[0][3];
-+                } else
-+                    memcpy(o.pos, in[0], sizeof o.pos);
-+                if (!isfinite(o.pos[0]) || !isfinite(o.pos[1]) || !isfinite(o.pos[2]) || !isfinite(o.pos[3])) {
-+                    nonfin++;
-+                    continue;
-+                }
-+                if (o.pos[3] <= 0.0f) { wneg++; continue; }
-+                {
-+                    float x = o.pos[0] / o.pos[3], y = o.pos[1] / o.pos[3], z = o.pos[2] / o.pos[3];
-+                    if (fabsf(x) > 1e5f || fabsf(y) > 1e5f) far_++;
-+                    if (x < bx0) bx0 = x;
-+                    if (x > bx1) bx1 = x;
-+                    if (y < by0) by0 = y;
-+                    if (y > by1) by1 = y;
-+                    if (z < z0) z0 = z;
-+                    if (z > z1) z1 = z;
-+                }
-+            }
-+            uint32_t imin = 0xFFFFFFFFu, imax = 0, ioob = 0, ihash = 2166136261u, lay = 2166136261u;
-+            char lays[160];
-+            int ln = 0;
-+            for (v = 0; b->indices && v < b->index_count; v++) {
-+                uint32_t ix = b->indices[v];
-+                if (ix < imin) imin = ix;
-+                if (ix > imax) imax = ix;
-+                if (ix >= b->vertex_count) ioob++;
-+                ihash = (ihash ^ ix) * 16777619u;
-+            }
-+            lays[0] = 0;
-+            for (a = 0; a < NV2A_RAW_ATTRS && ln < (int)sizeof lays - 24; a++)
-+                if (b->attr_present & (1u << a)) {
-+                    int d = (b->attr_direct >> a) & 1;
-+                    ln += snprintf(lays + ln, sizeof lays - (size_t)ln, " a%u:%s%u/%u/%u", a, d ? "" : "c",
-+                                   d ? b->direct[a].type : 0, d ? b->direct[a].size : 0, d ? b->direct[a].stride : 0);
-+                    lay = (lay ^ (a | (d << 5) | (d ? (b->direct[a].type << 8 | b->direct[a].size << 12
-+                                                       | b->direct[a].stride << 16) : 0))) * 16777619u;
-+                }
-+            {
-+                static uint32_t llay, lic, lio;
-+                uint32_t bad = nonfin + wneg + far_ + inbad;
-+                int laychg = lay != llay || ioob != lio;
-+                llay = lay; lic = b->index_count; lio = ioob;
-+                float w = bx1 - bx0, h = by1 - by0, lw = lb[1] - lb[0], lh = lb[3] - lb[2];
-+                int moved = lbad == 0xFFFFFFFFu || bad != lbad || fabsf(w - lw) > 0.3f * (lw > 1 ? lw : 1)
-+                            || fabsf(h - lh) > 0.3f * (lh > 1 ? lh : 1) || (s_frame % 120) == 0;
-+                if (moved || laychg) {
-+                    lines++;
-+                    fprintf(stderr, "[DRAGON] f%u prim %u idx %u (%u..%u, out of range %u, hash %08X)%s\n", s_frame,
-+                            b->prim, b->index_count, imin, imax, ioob, ihash, lays);
-+                    lbad = bad;
-+                    lb[0] = bx0; lb[1] = bx1; lb[2] = by0; lb[3] = by1;
-+                    fprintf(stderr, "[DRAGON] f%u verts %u screen x %.0f..%.0f y %.0f..%.0f z %.4g..%.4g "
-+                            "nonfinite %u w<=0 %u far %u in-bad %u xform %u in-x %.4g..%.4g y %.4g..%.4g w %.4g..%.4g in-hash %08X "
-+                            "prog %08X m %g %g %g %g c58 %g %g %g %g\n",
-+                            s_frame, b->vertex_count, bx0, bx1, by0, by1, z0, z1, nonfin, wneg, far_, inbad,
-+                            b->xform, px0, px1, py0, py1, pw0, pw1, sum, b->xform == 2 ? vp_hash(b) : 0u,
-+                            b->composite[0], b->composite[5], b->composite[10], b->composite[15], b->vp_const_count > 58 ? b->vp_consts[58][0] : 0.0f,
-+                            b->vp_const_count > 58 ? b->vp_consts[58][1] : 0.0f,
-+                            b->vp_const_count > 58 ? b->vp_consts[58][2] : 0.0f,
-+                            b->vp_const_count > 58 ? b->vp_consts[58][3] : 0.0f);
-+                }
-+            }
-+        }
-+    }
-     if (async_on()) {
-         /* 6b: look up only; a miss goes to async_pipe below (the pipeline key is built first) */
-         p = prog_lookup(b, &pk, &async_vkey);
-@@ -8060,8 +8494,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
-             if (dt > s_ses_prog_max_ns) s_ses_prog_max_ns = dt;
-         }
-     }
--    if (!p && !async)
-+    if (!p && !async) {
-+        s_dsk_prog++;
-         return;
-+    }
-     s_hz_draws++;
- 
-     /* Textures first: uploads end the rendering pass. */
-@@ -8094,6 +8530,80 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
-     key.samples = s->ms;                     /* MSAA: the presented surface's sample count */
-     if (s_baked_vi)
-         vertex_formats(b, key.vfmt);
-+    {   /* iOS diagnostic (2026-12-01, the dragon vanishing at its first hit; no draw is dropped then): every draw
-+         * state first seen after frame 600 - program, blend, colour mask, depth / alpha / stencil tests, cull,
-+         * fog, textures - with the frame, so the hit's new states and what would hide them can be read. */
-+        static uint32_t seen[8192];
-+        static unsigned lines;
-+        uint32_t st[20], h = 2166136261u, i, slot;
-+        st[0] = (uint32_t)key.prog; st[1] = key.blend | key.bsrc << 1; st[2] = key.bdst; st[3] = key.beq | key.cmask << 20;
-+        st[4] = r[0x300 / 4]; st[5] = r[0x33C / 4]; st[6] = r[0x340 / 4];          /* alpha test: on, func, ref */
-+        st[7] = r[0x30C / 4] | r[0x354 / 4] << 4 | r[0x35C / 4] << 16;              /* depth test, func, write */
-+        st[8] = r[0x32C / 4] | r[0x364 / 4] << 4;                                    /* stencil on, func */
-+        st[9] = r[0x308 / 4] | r[0x31C / 4] << 4;                                    /* cull on, cull face */
-+        st[10] = r[0x2A4 / 4];                                                       /* fog on */
-+        st[11] = r[0x1B0C / 4] >> 30 | (r[0x1B4C / 4] >> 30) << 2;                   /* texture 0/1 enable */
-+        st[12] = key.topo;
-+        st[13] = d != NULL;
-+        st[14] = r[0x360 / 4]; st[15] = r[0x368 / 4]; st[16] = r[0x36C / 4];            /* stencil write mask, ref, mask */
-+        st[17] = r[0x370 / 4]; st[18] = r[0x374 / 4]; st[19] = r[0x378 / 4];            /* stencil fail / zfail / zpass */
-+        for (i = 0; i < 20; i++)
-+            h = (h ^ st[i]) * 16777619u;
-+        if (!h) h = 1;
-+        for (slot = h & 8191u, i = 0; i < 8192 && seen[slot] && seen[slot] != h; i++)
-+            slot = (slot + 1) & 8191u;
-+        {   /* and every draw of the 40 frames after the hit's stencil mark (cmask 0, stencil ALWAYS), 3 times */
-+            static uint32_t until, marks, trigs;
-+            if (s_dlog_trig) {
-+                s_dlog_trig = 0;
-+                if (trigs < 12 && s_frame >= until) {
-+                    trigs++;
-+                    until = s_frame + 3;
-+                    fprintf(stderr, "[DRAWLOG] dragon colour change at frame %u: the draws of the next 3 frames\n", s_frame);
-+                }
-+            }
-+            if (r[0x32C / 4] && r[0x364 / 4] == 0x207 && !key.cmask && marks < 1 && s_frame >= until) {
-+                marks++;
-+                until = s_frame + 3;
-+                fprintf(stderr, "[DRAWLOG] stencil mark at frame %u: the draws of the next 3 frames\n", s_frame);
-+            }
-+            if (s_frame < until) {
-+                char sx[256];
-+                int sn = 0, q;
-+                /* per enabled stage: texture va, format colour, and a shadow map's bound depth (D = found, M = the
-+                 * dummy) with its size and the coordinate scale */
-+                for (q = 0; q < 4; q++) {
-+                    uint32_t bq = (0x1B00u + (uint32_t)q * 0x40u) / 4;
-+                    if (!(r[bq + 3] & 0x40000000u) || !r[bq])
-+                        continue;
-+                    sn += snprintf(sx + sn, sizeof sx - (size_t)sn, " s%d %08X c%02X", q, s_batch->tex_va[q],
-+                                   (r[bq + 1] >> 8) & 0xFF);
-+                    if ((pk.shadow >> q) & 1u)
-+                        sn += snprintf(sx + sn, sizeof sx - (size_t)sn, " %s%ux%u sc%.4g/%.4g",
-+                                       s_bound_depth[q] ? "D" : "M", s_bound_depth[q] ? s_bound_depth[q]->pw : 0,
-+                                       s_bound_depth[q] ? s_bound_depth[q]->ph : 0, tscale[q][0], tscale[q][1]);
-+                    if (sn >= (int)sizeof sx - 40) break;
-+                }
-+                sx[sn < (int)sizeof sx ? sn : (int)sizeof sx - 1] = 0;
-+                fprintf(stderr, "[DRAWLOG] f%u prog %u verts %u cmask %X depth %X stencil %X blend %u alpha %u tex %X "
-+                        "-> %08X %ux%u (%ux%u) zeta %08X clip %08X %08X win %08X/%08X type %X "
-+                        "shadow %X modes %X%s\n",
-+                        s_frame, st[0], b->vertex_count, key.cmask, st[7], st[8], key.blend, st[4], st[11],
-+                        s->va, s->w, s->h, s->pw, s->ph, b->zeta_va, r[0x200 / 4], r[0x204 / 4], r[0x2C0 / 4],
-+                        r[0x2E0 / 4], r[0x2B4 / 4], pk.shadow, r[0x1E70 / 4], sx);
-+            }
-+        }
-+        if (i < 8192 && !seen[slot]) {
-+            seen[slot] = h;
-+            if (s_frame > 600 && lines < 1500) {
-+                lines++;
-+                fprintf(stderr, "[DRAWSTATE] frame %u verts %u prog %u blend %u %X %X %X cmask %X alpha %u f%X ref%X depth %X stencil %X "
-+                        "cull %X fog %X tex %X topo %u zbuf %u swrite %X sref %X smask %X sops %X/%X/%X\n", s_frame, b->vertex_count, st[0],
-+                        key.blend, key.bsrc, key.bdst, key.beq, key.cmask, st[4], st[5], st[6], st[7], st[8], st[9], st[10],
-+                        st[11], st[12], st[13], st[14], st[15], st[16], st[17], st[18], st[19]);
-+            }
-+        }
-+    }
-     if (async) {
-         VkProg *got = NULL;
-         pipe = p ? pipe_lookup(&key) : VK_NULL_HANDLE;
-@@ -8103,8 +8613,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
-             s_hz_async_ns += hz_now() - ta;
-             p = got;
-         }
--        if (!pipe)
-+        if (!pipe) {
-+            s_dsk_async++;
-             return;                          /* still building: this draw is skipped (RECOMP_VK_ASYNC) */
-+        }
-         if (p)
-             p->used = s_frame;
-         else {
-@@ -8115,8 +8627,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
-     } else {
-         pipe = pipe_get(&key);
-     }
--    if (!pipe)
-+    if (!pipe) {
-+        s_dsk_pipe++;
-         return;
-+    }
-     {
-         /* RECOMP_VK_UBER_FORCE=1 (hybrid criterion (a), image equality): every draw the uber FS covers is drawn by it,
-          * also when its specialised shader exists - the same frames with and without, compared per pixel. */
-@@ -8150,7 +8664,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
-             }
-         if (s_f->ring_off + need > RING_BYTES) {
-             void *tmp;
--            if (need > RING_BYTES) return;
-+            if (need > RING_BYTES) { s_dsk_ring++; return; }
-             ring_alloc(RING_BYTES, 16, &tmp);       /* forces the flush */
-             s_f->ring_off = 0;
-         }
-@@ -8320,7 +8834,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
-             fb->afunc = r[0x300 / 4] ? (int32_t)r[0x33C / 4] : 0x207;
-             fb->aref = (float)(r[0x340 / 4] & 0xFF);
-             fb->psprite = b->prim == 1 && r[0x031C / 4] != 0;
--            fb->mark = s_draw_mark;
-+            fb->mark = s_draw_mark || (s_diag_now & 1);
-             nv2a_fog_params(r, b->xform, fb->fogp);
-             for (i = 1; i < 4; i++) {
-                 /* SET_TEXTURE_SET_BUMP_ENV_MAT (0x1B28 + stage * 0x40): the words arrive as m00, m01, m11, m10 (xemu
-@@ -11245,6 +11759,15 @@ static void vk_flip(void)
-             while (next < n && s_frame >= at[next])
-                 nv2a_vk_set_async_mode(mode[next++]);
-         }
-+        {
-+            static unsigned dsk_lines;
-+            if ((s_dsk_async | s_dsk_target | s_dsk_prog | s_dsk_pipe | s_dsk_ring) && dsk_lines < 2000) {
-+                dsk_lines++;
-+                fprintf(stderr, "[DRAWSKIP] frame %u: async %u, no target %u, no program %u, no pipeline %u, ring %u, no prims %u\n",
-+                        s_frame, s_dsk_async, s_dsk_target, s_dsk_prog, s_dsk_pipe, s_dsk_ring, s_dsk_prim);
-+            }
-+            s_dsk_async = s_dsk_target = s_dsk_prog = s_dsk_pipe = s_dsk_ring = s_dsk_prim = 0;
-+        }
-         {
-             static uint32_t said_progs, said_pipes;
-             static uint64_t said_ns;
-@@ -11651,6 +12174,11 @@ static void vk_flip(void)
+@@ -11651,6 +11792,11 @@ static void vk_flip(void)
                  if (!s_boot_on                    /* the boot video keeps its own aspect */
                      && (xbox_present_wide() || (xbox_video_widescreen() && stretch_43())) && lw < lh * 1.5f)
                      lw = lh * (float)xbox_video_aspect();
