@@ -703,7 +703,7 @@ index 49129a0..89a2616 100644
      return o.overflow ? -1 : (int)(cap - o.left);
  }
 diff --git a/src/nv2a_vk/nv2a_vk.c b/src/nv2a_vk/nv2a_vk.c
-index 5d4d572..d74e904 100644
+index 5d4d572..68273e4 100644
 --- a/src/nv2a_vk/nv2a_vk.c
 +++ b/src/nv2a_vk/nv2a_vk.c
 @@ -71,13 +71,110 @@
@@ -1057,7 +1057,7 @@ index 5d4d572..d74e904 100644
  
  static void vk_draw_raw(const Nv2aRawBatch *b)
  {
-@@ -8033,15 +8217,123 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8033,15 +8217,147 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
          pend_flush();                            /* the pending batch: never squashed */
          s_sq_on = sq;                            /* this draw's upload only */
      }
@@ -1158,13 +1158,37 @@ index 5d4d572..d74e904 100644
 +                    if (z > z1) z1 = z;
 +                }
 +            }
++            uint32_t imin = 0xFFFFFFFFu, imax = 0, ioob = 0, ihash = 2166136261u, lay = 2166136261u;
++            char lays[160];
++            int ln = 0;
++            for (v = 0; b->indices && v < b->index_count; v++) {
++                uint32_t ix = b->indices[v];
++                if (ix < imin) imin = ix;
++                if (ix > imax) imax = ix;
++                if (ix >= b->vertex_count) ioob++;
++                ihash = (ihash ^ ix) * 16777619u;
++            }
++            lays[0] = 0;
++            for (a = 0; a < NV2A_RAW_ATTRS && ln < (int)sizeof lays - 24; a++)
++                if (b->attr_present & (1u << a)) {
++                    int d = (b->attr_direct >> a) & 1;
++                    ln += snprintf(lays + ln, sizeof lays - (size_t)ln, " a%u:%s%u/%u/%u", a, d ? "" : "c",
++                                   d ? b->direct[a].type : 0, d ? b->direct[a].size : 0, d ? b->direct[a].stride : 0);
++                    lay = (lay ^ (a | (d << 5) | (d ? (b->direct[a].type << 8 | b->direct[a].size << 12
++                                                       | b->direct[a].stride << 16) : 0))) * 16777619u;
++                }
 +            {
++                static uint32_t llay, lic, lio;
 +                uint32_t bad = nonfin + wneg + far_ + inbad;
++                int laychg = lay != llay || b->index_count != lic || ioob != lio;
++                llay = lay; lic = b->index_count; lio = ioob;
 +                float w = bx1 - bx0, h = by1 - by0, lw = lb[1] - lb[0], lh = lb[3] - lb[2];
 +                int moved = lbad == 0xFFFFFFFFu || bad != lbad || fabsf(w - lw) > 0.3f * (lw > 1 ? lw : 1)
 +                            || fabsf(h - lh) > 0.3f * (lh > 1 ? lh : 1) || (s_frame % 120) == 0;
-+                if (moved) {
++                if (moved || laychg) {
 +                    lines++;
++                    fprintf(stderr, "[DRAGON] f%u prim %u idx %u (%u..%u, out of range %u, hash %08X)%s\n", s_frame,
++                            b->prim, b->index_count, imin, imax, ioob, ihash, lays);
 +                    lbad = bad;
 +                    lb[0] = bx0; lb[1] = bx1; lb[2] = by0; lb[3] = by1;
 +                    fprintf(stderr, "[DRAGON] f%u verts %u screen x %.0f..%.0f y %.0f..%.0f z %.4g..%.4g "
@@ -1183,7 +1207,7 @@ index 5d4d572..d74e904 100644
      if (async_on()) {
          /* 6b: look up only; a miss goes to async_pipe below (the pipeline key is built first) */
          p = prog_lookup(b, &pk, &async_vkey);
-@@ -8060,8 +8352,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8060,8 +8376,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              if (dt > s_ses_prog_max_ns) s_ses_prog_max_ns = dt;
          }
      }
@@ -1195,7 +1219,7 @@ index 5d4d572..d74e904 100644
      s_hz_draws++;
  
      /* Textures first: uploads end the rendering pass. */
-@@ -8094,6 +8388,72 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8094,6 +8412,72 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
      key.samples = s->ms;                     /* MSAA: the presented surface's sample count */
      if (s_baked_vi)
          vertex_formats(b, key.vfmt);
@@ -1268,7 +1292,7 @@ index 5d4d572..d74e904 100644
      if (async) {
          VkProg *got = NULL;
          pipe = p ? pipe_lookup(&key) : VK_NULL_HANDLE;
-@@ -8103,8 +8463,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8103,8 +8487,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              s_hz_async_ns += hz_now() - ta;
              p = got;
          }
@@ -1280,7 +1304,7 @@ index 5d4d572..d74e904 100644
          if (p)
              p->used = s_frame;
          else {
-@@ -8115,8 +8477,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8115,8 +8501,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
      } else {
          pipe = pipe_get(&key);
      }
@@ -1292,7 +1316,7 @@ index 5d4d572..d74e904 100644
      {
          /* RECOMP_VK_UBER_FORCE=1 (hybrid criterion (a), image equality): every draw the uber FS covers is drawn by it,
           * also when its specialised shader exists - the same frames with and without, compared per pixel. */
-@@ -8150,7 +8514,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8150,7 +8538,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              }
          if (s_f->ring_off + need > RING_BYTES) {
              void *tmp;
@@ -1301,7 +1325,7 @@ index 5d4d572..d74e904 100644
              ring_alloc(RING_BYTES, 16, &tmp);       /* forces the flush */
              s_f->ring_off = 0;
          }
-@@ -8320,7 +8684,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8320,7 +8708,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              fb->afunc = r[0x300 / 4] ? (int32_t)r[0x33C / 4] : 0x207;
              fb->aref = (float)(r[0x340 / 4] & 0xFF);
              fb->psprite = b->prim == 1 && r[0x031C / 4] != 0;
@@ -1310,7 +1334,7 @@ index 5d4d572..d74e904 100644
              nv2a_fog_params(r, b->xform, fb->fogp);
              for (i = 1; i < 4; i++) {
                  /* SET_TEXTURE_SET_BUMP_ENV_MAT (0x1B28 + stage * 0x40): the words arrive as m00, m01, m11, m10 (xemu
-@@ -11245,6 +11609,15 @@ static void vk_flip(void)
+@@ -11245,6 +11633,15 @@ static void vk_flip(void)
              while (next < n && s_frame >= at[next])
                  nv2a_vk_set_async_mode(mode[next++]);
          }
@@ -1326,7 +1350,7 @@ index 5d4d572..d74e904 100644
          {
              static uint32_t said_progs, said_pipes;
              static uint64_t said_ns;
-@@ -11651,6 +12024,11 @@ static void vk_flip(void)
+@@ -11651,6 +12048,11 @@ static void vk_flip(void)
                  if (!s_boot_on                    /* the boot video keeps its own aspect */
                      && (xbox_present_wide() || (xbox_video_widescreen() && stretch_43())) && lw < lh * 1.5f)
                      lw = lh * (float)xbox_video_aspect();
