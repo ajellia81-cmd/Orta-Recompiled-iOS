@@ -703,7 +703,7 @@ index 49129a0..89a2616 100644
      return o.overflow ? -1 : (int)(cap - o.left);
  }
 diff --git a/src/nv2a_vk/nv2a_vk.c b/src/nv2a_vk/nv2a_vk.c
-index 5d4d572..31e3518 100644
+index 5d4d572..d74e904 100644
 --- a/src/nv2a_vk/nv2a_vk.c
 +++ b/src/nv2a_vk/nv2a_vk.c
 @@ -71,13 +71,110 @@
@@ -1057,7 +1057,7 @@ index 5d4d572..31e3518 100644
  
  static void vk_draw_raw(const Nv2aRawBatch *b)
  {
-@@ -8033,15 +8217,106 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8033,15 +8217,123 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
          pend_flush();                            /* the pending batch: never squashed */
          s_sq_on = sq;                            /* this draw's upload only */
      }
@@ -1097,15 +1097,18 @@ index 5d4d572..31e3518 100644
 +            const char *e = getenv("RECOMP_VK_DRAGON_VERTS");
 +            on = !e || *e != '0';
 +        }
-+        if (on && lines < 4000 && b->xform == 2 && b->vp_program && b->vp_consts) {
++        if (on && lines < 4000 && (b->xform != 2 || (b->vp_program && b->vp_consts))) {
 +            uint32_t v, a, c, nonfin = 0, wneg = 0, far_ = 0, inbad = 0, sum = 0;
 +            float bx0 = 1e30f, bx1 = -1e30f, by0 = 1e30f, by1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
 +            float px0 = 1e30f, px1 = -1e30f;
-+            for (c = 0; c < b->vp_slots && c < NV2A_VSH_SLOTS; c++)
-+                nv2a_vsh_set_instruction(c, b->vp_program[c]);
-+            for (c = 0; c < b->vp_const_count && c < 192; c++)
-+                nv2a_vsh_set_constant(c, b->vp_consts[c]);
-+            nv2a_vsh_set_start_slot(b->vp_start);
++            float py0 = 1e30f, py1 = -1e30f, pw0 = 1e30f, pw1 = -1e30f;
++            if (b->xform == 2) {
++                for (c = 0; c < b->vp_slots && c < NV2A_VSH_SLOTS; c++)
++                    nv2a_vsh_set_instruction(c, b->vp_program[c]);
++                for (c = 0; c < b->vp_const_count && c < 192; c++)
++                    nv2a_vsh_set_constant(c, b->vp_consts[c]);
++                nv2a_vsh_set_start_slot(b->vp_start);
++            }
 +            for (v = 0; v < b->vertex_count; v++) {
 +                float in[NV2A_VSH_INPUTS][4];
 +                Nv2aVshOutput o;
@@ -1125,8 +1128,20 @@ index 5d4d572..31e3518 100644
 +                }
 +                if (in[0][0] < px0) px0 = in[0][0];
 +                if (in[0][0] > px1) px1 = in[0][0];
-+                if (!nv2a_vsh_run(in, &o))
-+                    continue;
++                if (in[0][1] < py0) py0 = in[0][1];
++                if (in[0][1] > py1) py1 = in[0][1];
++                if (in[0][3] < pw0) pw0 = in[0][3];
++                if (in[0][3] > pw1) pw1 = in[0][3];
++                if (b->xform == 2) {
++                    if (!nv2a_vsh_run(in, &o))
++                        continue;
++                } else if (b->xform == 1) {
++                    int i2;
++                    for (i2 = 0; i2 < 4; i2++)
++                        o.pos[i2] = b->composite[4 * i2] * in[0][0] + b->composite[4 * i2 + 1] * in[0][1]
++                                    + b->composite[4 * i2 + 2] * in[0][2] + b->composite[4 * i2 + 3] * in[0][3];
++                } else
++                    memcpy(o.pos, in[0], sizeof o.pos);
 +                if (!isfinite(o.pos[0]) || !isfinite(o.pos[1]) || !isfinite(o.pos[2]) || !isfinite(o.pos[3])) {
 +                    nonfin++;
 +                    continue;
@@ -1153,9 +1168,11 @@ index 5d4d572..31e3518 100644
 +                    lbad = bad;
 +                    lb[0] = bx0; lb[1] = bx1; lb[2] = by0; lb[3] = by1;
 +                    fprintf(stderr, "[DRAGON] f%u verts %u screen x %.0f..%.0f y %.0f..%.0f z %.4g..%.4g "
-+                            "nonfinite %u w<=0 %u far %u in-bad %u in-x %.4g..%.4g in-hash %08X prog %08X c58 %g %g %g %g\n",
++                            "nonfinite %u w<=0 %u far %u in-bad %u xform %u in-x %.4g..%.4g y %.4g..%.4g w %.4g..%.4g in-hash %08X "
++                            "prog %08X m %g %g %g %g c58 %g %g %g %g\n",
 +                            s_frame, b->vertex_count, bx0, bx1, by0, by1, z0, z1, nonfin, wneg, far_, inbad,
-+                            px0, px1, sum, vp_hash(b), b->vp_const_count > 58 ? b->vp_consts[58][0] : 0.0f,
++                            b->xform, px0, px1, py0, py1, pw0, pw1, sum, b->xform == 2 ? vp_hash(b) : 0u,
++                            b->composite[0], b->composite[5], b->composite[10], b->composite[15], b->vp_const_count > 58 ? b->vp_consts[58][0] : 0.0f,
 +                            b->vp_const_count > 58 ? b->vp_consts[58][1] : 0.0f,
 +                            b->vp_const_count > 58 ? b->vp_consts[58][2] : 0.0f,
 +                            b->vp_const_count > 58 ? b->vp_consts[58][3] : 0.0f);
@@ -1166,7 +1183,7 @@ index 5d4d572..31e3518 100644
      if (async_on()) {
          /* 6b: look up only; a miss goes to async_pipe below (the pipeline key is built first) */
          p = prog_lookup(b, &pk, &async_vkey);
-@@ -8060,8 +8335,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8060,8 +8352,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              if (dt > s_ses_prog_max_ns) s_ses_prog_max_ns = dt;
          }
      }
@@ -1178,7 +1195,7 @@ index 5d4d572..31e3518 100644
      s_hz_draws++;
  
      /* Textures first: uploads end the rendering pass. */
-@@ -8094,6 +8371,72 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8094,6 +8388,72 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
      key.samples = s->ms;                     /* MSAA: the presented surface's sample count */
      if (s_baked_vi)
          vertex_formats(b, key.vfmt);
@@ -1251,7 +1268,7 @@ index 5d4d572..31e3518 100644
      if (async) {
          VkProg *got = NULL;
          pipe = p ? pipe_lookup(&key) : VK_NULL_HANDLE;
-@@ -8103,8 +8446,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8103,8 +8463,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              s_hz_async_ns += hz_now() - ta;
              p = got;
          }
@@ -1263,7 +1280,7 @@ index 5d4d572..31e3518 100644
          if (p)
              p->used = s_frame;
          else {
-@@ -8115,8 +8460,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8115,8 +8477,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
      } else {
          pipe = pipe_get(&key);
      }
@@ -1275,7 +1292,7 @@ index 5d4d572..31e3518 100644
      {
          /* RECOMP_VK_UBER_FORCE=1 (hybrid criterion (a), image equality): every draw the uber FS covers is drawn by it,
           * also when its specialised shader exists - the same frames with and without, compared per pixel. */
-@@ -8150,7 +8497,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8150,7 +8514,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              }
          if (s_f->ring_off + need > RING_BYTES) {
              void *tmp;
@@ -1284,7 +1301,7 @@ index 5d4d572..31e3518 100644
              ring_alloc(RING_BYTES, 16, &tmp);       /* forces the flush */
              s_f->ring_off = 0;
          }
-@@ -8320,7 +8667,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8320,7 +8684,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              fb->afunc = r[0x300 / 4] ? (int32_t)r[0x33C / 4] : 0x207;
              fb->aref = (float)(r[0x340 / 4] & 0xFF);
              fb->psprite = b->prim == 1 && r[0x031C / 4] != 0;
@@ -1293,7 +1310,7 @@ index 5d4d572..31e3518 100644
              nv2a_fog_params(r, b->xform, fb->fogp);
              for (i = 1; i < 4; i++) {
                  /* SET_TEXTURE_SET_BUMP_ENV_MAT (0x1B28 + stage * 0x40): the words arrive as m00, m01, m11, m10 (xemu
-@@ -11245,6 +11592,15 @@ static void vk_flip(void)
+@@ -11245,6 +11609,15 @@ static void vk_flip(void)
              while (next < n && s_frame >= at[next])
                  nv2a_vk_set_async_mode(mode[next++]);
          }
@@ -1309,7 +1326,7 @@ index 5d4d572..31e3518 100644
          {
              static uint32_t said_progs, said_pipes;
              static uint64_t said_ns;
-@@ -11651,6 +12007,11 @@ static void vk_flip(void)
+@@ -11651,6 +12024,11 @@ static void vk_flip(void)
                  if (!s_boot_on                    /* the boot video keeps its own aspect */
                      && (xbox_present_wide() || (xbox_video_widescreen() && stretch_43())) && lw < lh * 1.5f)
                      lw = lh * (float)xbox_video_aspect();
