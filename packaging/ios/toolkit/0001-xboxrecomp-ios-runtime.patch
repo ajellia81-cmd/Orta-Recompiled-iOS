@@ -703,7 +703,7 @@ index 49129a0..89a2616 100644
      return o.overflow ? -1 : (int)(cap - o.left);
  }
 diff --git a/src/nv2a_vk/nv2a_vk.c b/src/nv2a_vk/nv2a_vk.c
-index 5d4d572..e47b532 100644
+index 5d4d572..08c5903 100644
 --- a/src/nv2a_vk/nv2a_vk.c
 +++ b/src/nv2a_vk/nv2a_vk.c
 @@ -71,13 +71,110 @@
@@ -989,15 +989,16 @@ index 5d4d572..e47b532 100644
      }
      {
          /* Optional: VK_EXT_graphics_pipeline_library with fast linking - SHADER COMPILE: HYBRID links the prebuilt
-@@ -6718,6 +6880,7 @@ static void zstats_report(uint32_t frame)
+@@ -6718,6 +6880,8 @@ static void zstats_report(uint32_t frame)
   * factor -1.25/bias -5 and -1.5/-6 z-fought without this (M4). Off for
   * comparisons: RECOMP_VK_DEPTH_BIAS=0. */
  static int s_bias_on = -1;
 +static int s_diag_now;   /* RECOMP_VK_DIAG_DRAGON for the current draw (vk_draw_raw) */
++static int s_dlog_trig;  /* [DRAGON]: the dragon colour inputs changed - [DRAWLOG] takes the next frames */
  static uint32_t zmax_of(const uint32_t *r);
  
  static void depth_bias(const uint32_t *r, VkPrimitiveTopology topo, float *c, float *sl)
-@@ -6761,7 +6924,7 @@ static void apply_dynamic(const uint32_t *r, int has_depth, VkPrimitiveTopology
+@@ -6761,7 +6925,7 @@ static void apply_dynamic(const uint32_t *r, int has_depth, VkPrimitiveTopology
      d.cullmode = r[0x39C / 4];
      d.front = r[0x3A0 / 4];
      d.topo = (uint32_t)topo;
@@ -1006,7 +1007,7 @@ index 5d4d572..e47b532 100644
      d.dwrite = has_depth && r[0x35C / 4];
      d.dop = r[0x354 / 4];
      d.stest = has_depth && r[0x32C / 4];
-@@ -7144,12 +7307,30 @@ static VkFormat vertex_format(uint32_t type, uint32_t size)
+@@ -7144,12 +7308,30 @@ static VkFormat vertex_format(uint32_t type, uint32_t size)
  /* s_baked_vi: the vertex formats upload_vertices will bind, for the pipeline
   * key -- the device format of a direct attribute, float4 for the converted
   * and the absent ones. */
@@ -1038,7 +1039,7 @@ index 5d4d572..e47b532 100644
              f = vertex_format(b->direct[a].type, b->direct[a].size);
          out[a] = (uint8_t)(f != VK_FORMAT_UNDEFINED ? f : VK_FORMAT_R32G32B32A32_SFLOAT);
      }
-@@ -7339,7 +7520,7 @@ static int upload_vertices(const Nv2aRawBatch *b)
+@@ -7339,7 +7521,7 @@ static int upload_vertices(const Nv2aRawBatch *b)
          fmt[a] = VK_FORMAT_UNDEFINED;
          if (!(b->attr_direct & (1u << a)))
              continue;
@@ -1047,7 +1048,7 @@ index 5d4d572..e47b532 100644
          if (fmt[a] != VK_FORMAT_UNDEFINED)
              direct |= (uint16_t)(1u << a);
          else
-@@ -7788,6 +7969,9 @@ static int pend_append(const Nv2aRawBatch *b, int changed)
+@@ -7788,6 +7970,9 @@ static int pend_append(const Nv2aRawBatch *b, int changed)
  }
  
  static int s_draw_mark, s_draw_mark_frame;     /* RECOMP_VK_DRAW_MARK (vk_draw_raw) */
@@ -1057,7 +1058,7 @@ index 5d4d572..e47b532 100644
  
  static void vk_draw_raw(const Nv2aRawBatch *b)
  {
-@@ -8033,15 +8217,186 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8033,15 +8218,214 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
          pend_flush();                            /* the pending batch: never squashed */
          s_sq_on = sq;                            /* this draw's upload only */
      }
@@ -1121,6 +1122,34 @@ index 5d4d572..e47b532 100644
 +                           b->xform, b->vertex_count, b->prim, b->color_va, r[0x304 / 4], r[0x344 / 4],
 +                           r[0x348 / 4], r[0x358 / 4], r[0x30C / 4], r[0x354 / 4], r[0x35C / 4], r[0x300 / 4],
 +                           b->tex_va[0], b->tex_va[1], b->tex_va[2], b->tex_va[3], pk.shadow);
++        }
++    }
++    if ((pk.shadow & 0xFu) && b->vertex_count >= 1000) {
++        /* the hit flash: the dragon colour inputs (diffuse / specular values, material emission and alpha,
++         * scene ambient, light 0, texture 0) - a change starts a [DRAWLOG] window, so a hit is written whole */
++        static uint32_t lsig, ntrig;
++        uint32_t sig = 2166136261u, q;
++        const uint32_t *w3 = (const uint32_t *)b->attr_const[3], *w4 = (const uint32_t *)b->attr_const[4];
++        for (q = 0; q < 4; q++) sig = (sig ^ w3[q]) * 16777619u;
++        for (q = 0; q < 4; q++) sig = (sig ^ w4[q]) * 16777619u;
++        for (q = 0x3A8 / 4; q <= 0x3B4 / 4; q++) sig = (sig ^ r[q]) * 16777619u;
++        for (q = 0xA10 / 4; q < 0xA1C / 4; q++) sig = (sig ^ r[q]) * 16777619u;
++        for (q = 0x1000 / 4; q < 0x1024 / 4; q++) sig = (sig ^ r[q]) * 16777619u;
++        sig = (sig ^ b->tex_va[0]) * 16777619u;
++        sig = (sig ^ r[0x0314 / 4] ^ r[0x0298 / 4] << 1 ^ r[0x03BC / 4] << 3) * 16777619u;
++        if (sig != lsig && ntrig < 400) {
++            const float *E = (const float *)&r[0x3A8 / 4], *A = (const float *)&r[0xA10 / 4];
++            const float *L = (const float *)&r[0x1000 / 4];
++            ntrig++;
++            fprintf(stderr, "[DRAGON] f%u colour inputs: d %.3g %.3g %.3g %.3g s %.3g %.3g %.3g %.3g emis %.3g %.3g %.3g a %.3g "
++                    "amb %.3g %.3g %.3g L0 amb %.3g %.3g %.3g dif %.3g %.3g %.3g spc %.3g %.3g %.3g lit %u colmat %X lmask %X t0 %08X\n",
++                    s_frame, b->attr_const[3][0], b->attr_const[3][1], b->attr_const[3][2], b->attr_const[3][3],
++                    b->attr_const[4][0], b->attr_const[4][1], b->attr_const[4][2], b->attr_const[4][3],
++                    E[0], E[1], E[2], E[3], A[0], A[1], A[2], L[0], L[1], L[2], L[3], L[4], L[5], L[6], L[7], L[8],
++                    r[0x0314 / 4], r[0x0298 / 4], r[0x03BC / 4], b->tex_va[0]);
++            if (lsig)
++                s_dlog_trig = 1;
++            lsig = sig;
 +        }
 +    }
 +    if ((pk.shadow & 0xFu) && b->vertex_count >= 1000) {
@@ -1246,7 +1275,7 @@ index 5d4d572..e47b532 100644
      if (async_on()) {
          /* 6b: look up only; a miss goes to async_pipe below (the pipeline key is built first) */
          p = prog_lookup(b, &pk, &async_vkey);
-@@ -8060,8 +8415,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8060,8 +8444,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              if (dt > s_ses_prog_max_ns) s_ses_prog_max_ns = dt;
          }
      }
@@ -1258,7 +1287,7 @@ index 5d4d572..e47b532 100644
      s_hz_draws++;
  
      /* Textures first: uploads end the rendering pass. */
-@@ -8094,6 +8451,72 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8094,6 +8480,80 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
      key.samples = s->ms;                     /* MSAA: the presented surface's sample count */
      if (s_baked_vi)
          vertex_formats(b, key.vfmt);
@@ -1285,11 +1314,19 @@ index 5d4d572..e47b532 100644
 +        for (slot = h & 8191u, i = 0; i < 8192 && seen[slot] && seen[slot] != h; i++)
 +            slot = (slot + 1) & 8191u;
 +        {   /* and every draw of the 40 frames after the hit's stencil mark (cmask 0, stencil ALWAYS), 3 times */
-+            static uint32_t until, marks;
-+            if (r[0x32C / 4] && r[0x364 / 4] == 0x207 && !key.cmask && marks < 3 && s_frame >= until) {
++            static uint32_t until, marks, trigs;
++            if (s_dlog_trig) {
++                s_dlog_trig = 0;
++                if (trigs < 12 && s_frame >= until) {
++                    trigs++;
++                    until = s_frame + 3;
++                    fprintf(stderr, "[DRAWLOG] dragon colour change at frame %u: the draws of the next 3 frames\n", s_frame);
++                }
++            }
++            if (r[0x32C / 4] && r[0x364 / 4] == 0x207 && !key.cmask && marks < 1 && s_frame >= until) {
 +                marks++;
-+                until = s_frame + 40;
-+                fprintf(stderr, "[DRAWLOG] stencil mark at frame %u: the draws of the next 40 frames\n", s_frame);
++                until = s_frame + 3;
++                fprintf(stderr, "[DRAWLOG] stencil mark at frame %u: the draws of the next 3 frames\n", s_frame);
 +            }
 +            if (s_frame < until) {
 +                char sx[256];
@@ -1331,7 +1368,7 @@ index 5d4d572..e47b532 100644
      if (async) {
          VkProg *got = NULL;
          pipe = p ? pipe_lookup(&key) : VK_NULL_HANDLE;
-@@ -8103,8 +8526,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8103,8 +8563,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              s_hz_async_ns += hz_now() - ta;
              p = got;
          }
@@ -1343,7 +1380,7 @@ index 5d4d572..e47b532 100644
          if (p)
              p->used = s_frame;
          else {
-@@ -8115,8 +8540,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8115,8 +8577,10 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
      } else {
          pipe = pipe_get(&key);
      }
@@ -1355,7 +1392,7 @@ index 5d4d572..e47b532 100644
      {
          /* RECOMP_VK_UBER_FORCE=1 (hybrid criterion (a), image equality): every draw the uber FS covers is drawn by it,
           * also when its specialised shader exists - the same frames with and without, compared per pixel. */
-@@ -8150,7 +8577,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8150,7 +8614,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              }
          if (s_f->ring_off + need > RING_BYTES) {
              void *tmp;
@@ -1364,7 +1401,7 @@ index 5d4d572..e47b532 100644
              ring_alloc(RING_BYTES, 16, &tmp);       /* forces the flush */
              s_f->ring_off = 0;
          }
-@@ -8320,7 +8747,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
+@@ -8320,7 +8784,7 @@ static void vk_draw_raw(const Nv2aRawBatch *b)
              fb->afunc = r[0x300 / 4] ? (int32_t)r[0x33C / 4] : 0x207;
              fb->aref = (float)(r[0x340 / 4] & 0xFF);
              fb->psprite = b->prim == 1 && r[0x031C / 4] != 0;
@@ -1373,7 +1410,7 @@ index 5d4d572..e47b532 100644
              nv2a_fog_params(r, b->xform, fb->fogp);
              for (i = 1; i < 4; i++) {
                  /* SET_TEXTURE_SET_BUMP_ENV_MAT (0x1B28 + stage * 0x40): the words arrive as m00, m01, m11, m10 (xemu
-@@ -11245,6 +11672,15 @@ static void vk_flip(void)
+@@ -11245,6 +11709,15 @@ static void vk_flip(void)
              while (next < n && s_frame >= at[next])
                  nv2a_vk_set_async_mode(mode[next++]);
          }
@@ -1389,7 +1426,7 @@ index 5d4d572..e47b532 100644
          {
              static uint32_t said_progs, said_pipes;
              static uint64_t said_ns;
-@@ -11651,6 +12087,11 @@ static void vk_flip(void)
+@@ -11651,6 +12124,11 @@ static void vk_flip(void)
                  if (!s_boot_on                    /* the boot video keeps its own aspect */
                      && (xbox_present_wide() || (xbox_video_widescreen() && stretch_43())) && lw < lh * 1.5f)
                      lw = lh * (float)xbox_video_aspect();
