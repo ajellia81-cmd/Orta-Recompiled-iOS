@@ -326,7 +326,7 @@ index 2c865a3..ed53029 100644
          }
      }
 diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
-index 79a8a58..7b56485 100644
+index aed1dea..344e711 100644
 --- a/src/kernel/kernel_bridge.c
 +++ b/src/kernel/kernel_bridge.c
 @@ -25,6 +25,15 @@
@@ -345,7 +345,7 @@ index 79a8a58..7b56485 100644
  #include "kernel.h"
  #include "guest_vmem.h"
  #include "xbox_memory_layout.h"
-@@ -2503,6 +2512,7 @@ static void bridge_HalReadSMCTrayState(X86Ctx *ctx)
+@@ -2529,6 +2538,7 @@ static void bridge_HalReadSMCTrayState(X86Ctx *ctx)
   * that ISR (burnout3-sw 0bf84b5, kernel_bridge.c). */
  static uint32_t g_vblank_dpc;
  static RECOMP_TLS int t_in_vblank_isr;
@@ -353,7 +353,7 @@ index 79a8a58..7b56485 100644
  extern void xbox_Nv2aVblankHold(void);
  extern void xbox_Nv2aVblankRelease(void);
  extern void xbox_Nv2aVblankDrop(void);
-@@ -2693,6 +2703,16 @@ static int dpc_queue_insert(uint32_t dpc, uint32_t arg1, uint32_t arg2)
+@@ -2719,6 +2729,16 @@ static int dpc_queue_insert(uint32_t dpc, uint32_t arg1, uint32_t arg2)
      BRIDGE_MEM8(dpc + 2) = 1;
      g_dpc_tail = next;
      LeaveCriticalSection(&g_dpc_lock);
@@ -370,7 +370,7 @@ index 79a8a58..7b56485 100644
      return 1;
  }
  
-@@ -3452,6 +3472,7 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
+@@ -3478,6 +3498,7 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
          return 0;
      }
      g_esp = XBOX_WORKER_STACK_TOP(slot);
@@ -378,7 +378,7 @@ index 79a8a58..7b56485 100644
      {
          /* Its own TIB, for the same reason bridge_thread_main gives one to
           * every worker: a DPC routine with an SEH prologue reads fs:[0],
-@@ -10760,6 +10781,10 @@ static struct {
+@@ -10794,6 +10815,10 @@ static struct {
      volatile LONG last;                 /* the last ordinal */
      volatile uint32_t caller, a0, a1, a2;
      volatile DWORD since;               /* GetTickCount at the call's start */
@@ -389,7 +389,7 @@ index 79a8a58..7b56485 100644
  } s_kt[KT_SLOTS];
  static RECOMP_TLS int t_kt = -2;        /* -2 = not yet, -1 = no slot left */
  
-@@ -10772,6 +10797,9 @@ static void kt_enter(X86Ctx *ctx, ULONG ordinal)
+@@ -10806,6 +10831,9 @@ static void kt_enter(X86Ctx *ctx, ULONG ordinal)
          for (i = 0; i < KT_SLOTS; i++)
              if (InterlockedCompareExchange(&s_kt[i].tid, me, 0) == 0) {
                  t_kt = i;
@@ -399,7 +399,7 @@ index 79a8a58..7b56485 100644
                  break;
              }
      }
-@@ -10797,6 +10825,50 @@ static void kt_leave(void)
+@@ -10831,6 +10859,50 @@ static void kt_leave(void)
          s_kt[t_kt].ord = -1;
  }
  
@@ -450,7 +450,7 @@ index 79a8a58..7b56485 100644
  static void kt_report(void)
  {
      DWORD now = GetTickCount();
-@@ -10907,9 +10979,22 @@ static DWORD WINAPI kernel_summary_thread(LPVOID unused)
+@@ -10941,9 +11013,22 @@ static DWORD WINAPI kernel_summary_thread(LPVOID unused)
      return 0;
  }
  
@@ -540,7 +540,7 @@ index dc2a493..ac3c23d 100644
  typedef struct {
      uint32_t color_va;          /* guest address of pixel (0,0) */
 diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
-index 5843969..b6bbf39 100644
+index 3cc2ec0..d4b0885 100644
 --- a/src/kernel/xbox_memory_layout.c
 +++ b/src/kernel/xbox_memory_layout.c
 @@ -12,6 +12,12 @@

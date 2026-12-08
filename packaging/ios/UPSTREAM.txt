@@ -1,4 +1,4 @@
 # Upstream versions last reviewed for the iOS port (read by the daily upstream check)
-toolkit  almost-drowned-rat/xboxrecomp-option-c  reviewed v1.3.3 (b07063a, 2026-12-04)  in use: v1.3.2 (tools/build_ios.sh TK_TAG)
+toolkit  almost-drowned-rat/xboxrecomp-option-c  reviewed v1.3.3 (b07063a, 2026-12-04)  in use: v1.3.3 (tools/build_ios.sh TK_TAG)
 android  almost-drowned-rat/Orta-Recompiled-Android  reviewed 2c3bf0c (2026-12-04, README only)  in use: v1.0.1 (84608c3)
 pc       almost-drowned-rat/Orta-Recompiled  reviewed v1.3.3 (16ab30e, 2026-12-04, version bump only)
