@@ -1,0 +1,25 @@
+name: iOS runner retry controller
+
+# Watches completed "iOS build" runs. Acts only on a failed run, and only through the shared,
+# pinned reusable workflow, which retries genuine runner non-acquisition (no code, test, permission,
+# billing, or GitHub-limit failures). Public repository only; no game files, inputs or secrets are passed.
+on:
+  workflow_run:
+    workflows: ["iOS build"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  controller:
+    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    uses: ajellia81-cmd/runner-retry-policy/.github/workflows/retry.yml@6fdf1452ec1f40661111a933de710eb030dd0d2e
+    with:
+      run_id: ${{ format('{0}', github.event.workflow_run.id) }}
+      source_sha: ${{ github.event.workflow_run.head_sha }}
+      job_name: build
+      intel_compatible: false
